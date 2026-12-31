@@ -218,10 +218,11 @@ def _fast_literal_str(literal: Any) -> str:
 
 _slither_literal.Literal.__str__ = _fast_literal_str
 
-# solc 0.4.0-0.4.12 omit `src` on SourceUnit, so Slither guesses the file index
+# solc < 0.4.12 omits `src` on SourceUnit, so Slither guesses the file index
 # from how many sources it has loaded. Up to 0.4.10 child `src` fields count files
 # from 1, so that guess matches no file and every node loses its source anchor.
 # Read the index the compiler actually used from the unit's children instead.
+# No upstream issue or fix yet (Slither master 6010f36).
 _parse_source_unit = _slither_compilation_unit_solc.SlitherCompilationUnitSolc._parse_source_unit
 
 
@@ -261,8 +262,9 @@ _slither_array_type.ArrayType.storage_size = property(_array_storage_size_with_h
 # Slither 0.11.5 leaves single-return types wrapped in a list: a high-level call
 # destination (which it then uses as a dict key) and the result of an address
 # `balance`/`code`/`codehash` read. The list's repr embeds object addresses, so
-# operation names changed on every run. Unwrap both around its type propagation;
-# remove this shim when upstream fixes the conversion.
+# operation names changed on every run. Unwrap both around its type propagation.
+# Reported as crytic/slither#2608 and #2663; open PR crytic/slither#3169 fixes the
+# member-call case. Remove this shim once a release includes the fix.
 _propagate_types = _slither_convert.propagate_types
 
 
