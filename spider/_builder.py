@@ -105,10 +105,10 @@ def _add_control_dependence(graph: _Graph, entry: str, exit_: str, blocks: list[
     for vertex in vertices:
         strict = postdominators[vertex] - {vertex}
         if strict:
-            immediate_postdominator[vertex] = max(strict, key=lambda candidate: len(postdominators[candidate]))
+            immediate_postdominator[vertex] = max(strict, key=lambda candidate: (len(postdominators[candidate]), candidate))
         strict = dominators[vertex] - {vertex}
         if strict:
-            graph.edge(max(strict, key=lambda candidate: len(dominators[candidate])), vertex, "DOMINATE")
+            graph.edge(max(strict, key=lambda candidate: (len(dominators[candidate]), candidate)), vertex, "DOMINATE")
         if vertex in immediate_postdominator:
             graph.edge(immediate_postdominator[vertex], vertex, "POST_DOMINATE")
     for branch in blocks:
@@ -676,7 +676,7 @@ def build_graph(
     data["graph"]["solc_version"] = selected_solc
     data["graph"]["solc_args"] = selected_solc_args
     data["graph"]["input_kind"] = "directory" if project_input else "file"
-    data["graph"]["input_sources"] = [_canonical_path(source) for source in source_files]
+    data["graph"]["input_sources"] = sorted({_canonical_path(source) for source in source_files})
     data["graph"]["scope"] = "project" if project_input or len({node["file"] for node in data["nodes"] if node["file"]}) > 1 else "file"
     data["graph"]["has_inline_assembly"] = any(node.get("has_inline_assembly") for node in data["nodes"] if node["label"] in {"CONTRACT", "INTERFACE", "LIBRARY", "ABSTRACT"})
     data["graph"]["compiler_semantic_regime"] = "checked-arithmetic-default" if tuple(map(int, selected_solc.split("."))) >= (0, 8) else "unchecked-arithmetic-default"

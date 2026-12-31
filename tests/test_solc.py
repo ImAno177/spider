@@ -1,11 +1,13 @@
 import json
+import os
 import shutil
 import subprocess
 import sys
 from pathlib import Path
+from types import SimpleNamespace
 
 import spider.solc as solc
-from spider.solc import compatible_project_versions, compatible_version, compatible_versions, pragma_from, resolve_solc, solidity_sources
+from spider.solc import compatible_project_versions, compatible_version, compatible_versions, pragma_expressions, pragma_from, resolve_solc, solidity_sources
 
 
 def test_solc_resolution() -> None:
@@ -31,6 +33,12 @@ def test_pragma_ignores_comments(tmp_path: Path) -> None:
         encoding="utf-8",
     )
     assert pragma_from(source) == "^0.5.17"
+
+
+def test_all_pragmas_are_collected(tmp_path: Path) -> None:
+    source = tmp_path / "Multiple.sol"
+    source.write_text("pragma solidity ^0.6.0;\ncontract A {}\npragma solidity 0.6.6;\n", encoding="utf-8")
+    assert pragma_expressions(source) == ["^0.6.0", "0.6.6"]
 
 
 def test_project_source_discovery(tmp_path: Path) -> None:
@@ -63,12 +71,58 @@ def test_compiler_fingerprint_rejects_prerelease_and_tracks_binary(tmp_path: Pat
     nightly = solc.compiler_fingerprint("0.4.15")
     assert nightly["reported"].startswith("0.4.15-nightly") and not nightly["usable"]
 
+    monkeypatch.setitem(solc._AUTHENTICATED_RELEASE_DIGESTS, "0.4.15", {nightly["binary_sha256"]})
+    solc.compiler_fingerprint.cache_clear()
+    authenticated = solc.compiler_fingerprint("0.4.15")
+    assert authenticated["usable"]
+
     binary.write_bytes(b"stable")
     output = "Version: 0.4.15+commit.8b45bddb.Windows.msvc\n"
     solc.compiler_fingerprint.cache_clear()
     stable = solc.compiler_fingerprint("0.4.15")
     assert stable["reported"].startswith("0.4.15+commit") and stable["usable"]
     assert stable["binary_sha256"] != nightly["binary_sha256"]
+    solc.compiler_fingerprint.cache_clear()
+
+
+def test_explicit_0415_wsl_release_transport(tmp_path: Path, monkeypatch) -> None:
+    binary = tmp_path / "solc-0.4.15-linux"
+    binary.write_bytes(b"stable-linux")
+    monkeypatch.setenv(solc._SOLC_0415_LINUX_ENV, str(binary))
+    command = solc.compiler_command("0.4.15", "--version")
+    if os.name == "nt":
+        assert command[:2] == ["wsl.exe", "--"]
+        assert command[2].startswith("/mnt/")
+    else:
+        assert command[0] == str(binary.resolve())
+    solc.compiler_fingerprint.cache_clear()
+    monkeypatch.setattr(
+        solc.subprocess,
+        "run",
+        lambda *args, **kwargs: subprocess.CompletedProcess(args[0], 0, "Version: 0.4.15+commit.8b45bddb.Linux.g++\n", ""),
+    )
+    fingerprint = solc.compiler_fingerprint("0.4.15")
+    assert fingerprint["transport"] == ("wsl" if os.name == "nt" else "native")
+    assert fingerprint["usable"] is True
+    solc.compiler_fingerprint.cache_clear()
+
+
+def test_explicit_0415_posix_absolute_release(tmp_path: Path, monkeypatch) -> None:
+    binary = tmp_path / "solc-0.4.15-linux"
+    binary.write_bytes(b"stable-linux")
+    monkeypatch.setenv(solc._SOLC_0415_LINUX_ENV, str(binary))
+    monkeypatch.setattr(solc, "os", SimpleNamespace(name="posix", environ=os.environ))
+    command = solc.compiler_command("0.4.15", "--version")
+    assert command == [str(binary.resolve()), "--version"]
+    solc.compiler_fingerprint.cache_clear()
+    monkeypatch.setattr(
+        solc.subprocess,
+        "run",
+        lambda *args, **kwargs: subprocess.CompletedProcess(args[0], 0, "Version: 0.4.15+commit.8b45bddb.Linux.g++\n", ""),
+    )
+    fingerprint = solc.compiler_fingerprint("0.4.15")
+    assert fingerprint["transport"] == "native"
+    assert fingerprint["usable"] is True
     solc.compiler_fingerprint.cache_clear()
 
 

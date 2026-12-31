@@ -1,18 +1,86 @@
 import hashlib
+import importlib
 import random
 import sys
 from copy import deepcopy
 from pathlib import Path
 from types import SimpleNamespace
 
+from slither.core.expressions.literal import Literal
+from slither.core.solidity_types import ArrayType, ElementaryType
+
 sys.path.insert(0, str(Path(__file__).parents[1]))
 
 from spider import extract
 from spider._builder import _operation_anchor
-from spider._graph import _canonicalize_graph
-from spider.extract import to_dot
+from spider._graph import _canonicalize_graph, _source_manifest
+from spider.extract import _recover_import_alias, _solidity_import_aliases, to_dot
 from spider.schema import GRAPH_FORMAT
 from spider.verify import validate
+
+extract_module = importlib.import_module("spider.extract")
+
+
+def test_solc_numeric_import_alias_recovery_uses_source_tokens(tmp_path: Path) -> None:
+    source_path = tmp_path / "App.sol"
+    source_path.write_text(
+        'string constant TEXT = "import {Fake as Bad} from \'fake.sol\';";\n'
+        "/* import {Wrong as AlsoWrong} from 'wrong.sol'; */\n"
+        "import {\n  Foo as Bar,\n  Baz\n} from \"./dep.sol\";\n",
+        encoding="utf-8",
+    )
+    assert _solidity_import_aliases(source_path.read_text(encoding="utf-8")) == [("./dep.sol", [("Foo", "Bar"), ("Baz", "Baz")])]
+    scope = SimpleNamespace(filename=SimpleNamespace(absolute=source_path, used="contracts/App.sol"))
+    directive = SimpleNamespace(_filename=Path("contracts/dep.sol"))
+    assert _recover_import_alias("Bar", directive, scope) == "Foo"
+
+
+def test_numeric_import_alias_without_local_name_is_left_unresolved(monkeypatch) -> None:
+    captured = []
+    monkeypatch.setattr(extract_module, "_slither_import_aliases", lambda aliases, directive, scope: captured.append(aliases))
+    extract_module._handle_import_aliases_with_recovery(
+        [{"foreign": 12, "local": None}],
+        SimpleNamespace(),
+        SimpleNamespace(),
+    )
+    assert captured == [[{"foreign": 12, "local": None}]]
+
+
+def test_fixed_array_storage_size_accepts_hex_literal() -> None:
+    array_type = ArrayType(ElementaryType("uint256"), Literal("0x100", ElementaryType("uint256")))
+    assert array_type.storage_size == (32 * 256, True)
+
+
+def test_constant_state_initializer_ternary_is_folded(tmp_path: Path) -> None:
+    source = tmp_path / "ConstantTernary.sol"
+    source.write_text(
+        """pragma solidity 0.6.12;
+contract ConstantTernary {
+    enum Network { Mainnet, Kovan }
+    Network constant NETWORK = Network.Mainnet;
+    bool constant ENABLED = true;
+    uint256 constant ENABLED_VALUE = ENABLED ? 1 : 2;
+    address constant TOKEN = NETWORK == Network.Mainnet
+        ? 0x1111111111111111111111111111111111111111
+        : 0x2222222222222222222222222222222222222222;
+    address constant KOVAN_TOKEN = NETWORK == Network.Kovan
+        ? 0x3333333333333333333333333333333333333333
+        : 0x4444444444444444444444444444444444444444;
+
+    function token() external pure returns (address) {
+        return TOKEN;
+    }
+}
+""",
+        encoding="utf-8",
+    )
+    graph = extract(source)
+    assert not validate(graph)
+    assert any(node["label"] == "STATE_INITIALIZER" for node in graph["nodes"])
+    assert any(node["label"] == "ASSIGNMENT" and "TOKEN" in node["name"] for node in graph["nodes"])
+    expected = str(int("44" * 20, 16))
+    assert any(node["label"] == "LITERAL" and node.get("value") == expected for node in graph["nodes"])
+    assert any(node["label"] == "LITERAL" and node.get("value") == "1" for node in graph["nodes"])
 
 
 def test_operation_anchor_uses_expression_span_when_cfg_span_is_missing() -> None:
@@ -347,6 +415,12 @@ def test_extract() -> None:
     broken_visibility = deepcopy(attributes)
     next(node for node in broken_visibility["nodes"] if node["label"] == "FUNCTION")["visibility"] = "package"
     assert "invalid visibility attribute" in validate(broken_visibility)
+
+
+def test_source_manifest_preserves_case_distinct_units(tmp_path: Path) -> None:
+    files = {str(tmp_path / "DODO.sol"): b"contract DODO {}", str(tmp_path / "dodo.sol"): b"contract dodo {}"}
+    manifest = _source_manifest(files)
+    assert [Path(item["path"]).name for item in manifest] == ["DODO.sol", "dodo.sol"]
 
 
 if __name__ == "__main__":

@@ -17,6 +17,14 @@ FALLBACK_SOLC: tuple[str, ...] = ("0.4.26", "0.5.17", "0.6.12", "0.7.6", "0.8.20
 CONSTRUCTOR_MIN: tuple[int, int, int] = (0, 4, 22)
 _IGNORED_PROJECT_DIRS = {".git", ".hg", ".svn", ".venv", "artifacts", "build", "cache", "node_modules", "out", "venv"}
 
+# Solidity 0.4.15's official Windows release reports its historical nightly
+# build label even though the release artifact is pinned and checksummed.  A
+# digest match is required before accepting that one upstream quirk.
+_AUTHENTICATED_RELEASE_DIGESTS = {
+    "0.4.15": {"9e22db7ba9881a4fa43ee38404f4aba531f7e4b84a8ecf5e9e423062e45564fe"},
+}
+_SOLC_0415_LINUX_ENV = "SPIDER_SOLC_0415_LINUX"
+
 
 def _without_comments(source: str) -> str:
     """Remove Solidity comments while preserving quoted text and line boundaries."""
@@ -59,9 +67,20 @@ def _without_comments(source: str) -> str:
     return "".join(output)
 
 
+def pragma_expressions(path: str | Path) -> list[str]:
+    """Return every Solidity pragma expression in source order.
+
+    Solidity permits multiple pragmas in one source unit (including imported
+    snippets concatenated into a single file).  Compiler selection must honor
+    all of them; comments and string literals are removed only for scanning.
+    """
+    text = _without_comments(Path(path).read_text(encoding="utf-8", errors="replace"))
+    return [match.group(1).strip() for match in PRAGMA_RE.finditer(text)]
+
+
 def pragma_from(path: str | Path) -> str:
-    match = PRAGMA_RE.search(_without_comments(Path(path).read_text(encoding="utf-8", errors="replace")))
-    return match.group(1).strip() if match else ""
+    expressions = pragma_expressions(path)
+    return expressions[0] if expressions else ""
 
 
 def _without_strings(source: str) -> str:
@@ -283,20 +302,63 @@ def expand_candidates(pragma_lists: list[list[str]], versions: list[tuple[int, i
 
 @lru_cache(maxsize=None)
 def compiler_fingerprint(requested: str) -> dict[str, str | bool]:
-    binary = artifact_path(requested)
+    override = _release_override(requested)
+    binary = override or artifact_path(requested)
     digest = hashlib.sha256(binary.read_bytes()).hexdigest() if binary.is_file() else ""
     try:
-        result = subprocess.run([str(binary), "--version"], capture_output=True, text=True, timeout=30)
+        result = subprocess.run(compiler_command(requested, "--version"), capture_output=True, text=True, timeout=30)
         match = VERSION_RE.search(result.stdout + result.stderr)
     except (OSError, subprocess.SubprocessError):
         match = None
     reported = "" if match is None else "".join(match.groups())
-    return {
+    release = bool(match and result.returncode == 0 and match.group(1) == requested and not match.group(2).startswith("-"))
+    authenticated_release = bool(
+        match
+        and result.returncode == 0
+        and match.group(1) == requested
+        and digest in _AUTHENTICATED_RELEASE_DIGESTS.get(requested, set())
+    )
+    fingerprint = {
         "requested": requested,
         "reported": reported,
         "binary_sha256": digest,
-        "usable": bool(match and result.returncode == 0 and match.group(1) == requested and not match.group(2).startswith("-")),
+        "usable": release or authenticated_release,
     }
+    if override is not None:
+        fingerprint["transport"] = "wsl" if os.name == "nt" else "native"
+    return fingerprint
+
+
+def _release_override(requested: str) -> Path | None:
+    """Return a pinned alternate release binary when explicitly configured."""
+
+    if requested != "0.4.15":
+        return None
+    value = os.environ.get(_SOLC_0415_LINUX_ENV, "").strip()
+    if not value or (os.name == "nt" and value.startswith("/")):
+        return None
+    path = Path(value).expanduser()
+    if not path.is_absolute():
+        return None
+    path = path.resolve()
+    return path if path.is_file() else None
+
+
+def _windows_to_wsl(path: Path) -> str:
+    drive = path.drive[:1].lower()
+    if not drive:
+        raise ValueError(f"WSL compiler path must be on a Windows drive: {path}")
+    relative = path.relative_to(Path(path.anchor))
+    return "/mnt/" + drive + "/" + "/".join(relative.parts)
+
+
+def compiler_command(requested: str, *arguments: str) -> list[str]:
+    """Build the pinned compiler command, including the explicit WSL release transport."""
+
+    override = _release_override(requested)
+    if override is not None and os.name == "nt":
+        return ["wsl.exe", "--", _windows_to_wsl(override), *arguments]
+    return [str(override or artifact_path(requested)), *arguments]
 
 
 def compiler_fingerprints() -> list[dict[str, str | bool]]:
@@ -313,7 +375,7 @@ def resolve_solc(path: str | Path, version: str | None = None) -> tuple[str, Pat
 
 def solc_candidates(path: str | Path, version: str | None = None, *, expand: bool = True) -> list[tuple[str, Path]]:
     source_files = solidity_sources(path)
-    expressions = [pragma_from(source) for source in source_files]
+    expressions = [expression for source in source_files for expression in pragma_expressions(source)]
     constraints = sorted(set(expression for expression in expressions if expression))
 
     def unsatisfied() -> None:
