@@ -14,7 +14,7 @@ from typing import Any
 from . import __version__
 from .errors import classify_compile_error
 from .functions import function_samples, type_index
-from .solc import pragma_from
+from .solc import install_solc, pragma_from, preflight
 
 _TOOL_KEYS = ("format", "extractor_version", "slither_version", "solc_select_version")
 _TASKS_PER_WORKER = 100
@@ -26,7 +26,14 @@ def _extract_one(task: dict[str, Any]) -> tuple[dict[str, Any], dict[str, Any] |
 
     destination = Path(task["destination"])
     try:
-        graph = extract(task["source"], task["solc_remap"], solc_version=task["solc_version"], first_section=task["first_section"], max_solc_tries=task["max_solc_tries"])
+        graph = extract(
+            task["source"],
+            task["solc_remap"],
+            solc_version=task["solc_version"],
+            first_section=task["first_section"],
+            max_solc_tries=task["max_solc_tries"],
+            auto_install_solc=task["auto_install_solc"],
+        )
     except Exception as error:
         text = f"{type(error).__name__}: {error}"
         return {"status": "error", "selected_solc": None, "error": text, "error_class": classify_compile_error(text.split("\n[spider] tried:", 1)[0])}, None
@@ -68,10 +75,9 @@ class _Worker:
             try:
                 if hasattr(os, "killpg"):
                     os.killpg(self.process.pid, signal.SIGKILL)
-                else:
-                    self.process.kill()
             except (ProcessLookupError, PermissionError):
-                pass
+                pass  # the worker has not called setsid yet; kill the process itself below
+            self.process.kill()
         else:
             try:
                 self.connection.send(None)
@@ -153,7 +159,7 @@ def main() -> None:
     parser = argparse.ArgumentParser(prog="spider-batch", description="Batch-extract a Solidity corpus and write a manifest.")
     parser.add_argument("--version", action="version", version=f"%(prog)s {__version__}")
     parser.add_argument("dataset", type=Path, help="Directory searched recursively for .sol files")
-    parser.add_argument("output", type=Path, help="Empty output directory for graphs, manifest.jsonl, and summary.json")
+    parser.add_argument("output", type=Path, nargs="?", help="Empty output directory for graphs, manifest.jsonl, and summary.json (omit with --preflight)")
     parser.add_argument("--solc-version", help="Require one installed solc version for every source; default selects from each pragma")
     parser.add_argument("--solc-remap", action="append", help="Solidity import remapping; repeat for multiple remappings")
     parser.add_argument("--timeout", type=float, help="Optional per-file extraction timeout in seconds")
@@ -161,12 +167,27 @@ def main() -> None:
     parser.add_argument("--first-section", action="store_true", help="Compile only the first pragma section of a source whose pragmas no installed solc satisfies together; record the rest as omitted_sections")
     parser.add_argument("--max-solc-tries", type=int, metavar="N", help="Try at most N distinct solc versions (default: SPIDER_MAX_SOLC_TRIES or 8)")
     parser.add_argument("--workers", type=int, default=os.cpu_count() or 1, help="Parallel worker processes (default: CPU count)")
+    parser.add_argument("--auto-install-solc", action="store_true", help="Install the newest solc release satisfying each pragma through solc-select when none is installed")
+    parser.add_argument("--preflight", action="store_true", help="Report the compilers the dataset needs, which are installed, and how to install the rest, without compiling")
     args = parser.parse_args()
     if args.workers < 1:
         parser.error("--workers must be positive")
     if args.max_solc_tries is not None and args.max_solc_tries < 1:
         parser.error("--max-solc-tries must be positive")
     dataset = args.dataset.resolve()
+    if args.preflight:
+        report = preflight(sorted(dataset.rglob("*.sol"), key=Path.as_posix))
+        if args.auto_install_solc:
+            report["installed_now"] = [version for version in report["missing_versions"] if install_solc(version)]
+        print(f"needed: {', '.join(f'{version} ({count})' for version, count in report['needed'].items()) or 'none'}")
+        print(f"installed: {report['installed_versions']}")
+        print(f"missing: {', '.join(report['missing_versions']) or 'none'}" + ("" if report["release_list"] else " (solc release list unavailable)"))
+        if report["install_command"]:
+            print(f"install: {report['install_command']}")
+        print(json.dumps(report))
+        return
+    if args.output is None:
+        parser.error("output is required unless --preflight is given")
     output = args.output.resolve()
     if output.exists() and any(output.iterdir()):
         parser.error(f"output directory is not empty: {output}")
@@ -183,6 +204,7 @@ def main() -> None:
             "functions": args.functions,
             "first_section": args.first_section,
             "max_solc_tries": args.max_solc_tries,
+            "auto_install_solc": args.auto_install_solc,
         }
         for source in files
     ]

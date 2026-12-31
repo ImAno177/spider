@@ -94,7 +94,7 @@ def test_missing_import_stops_retry_ladder(tmp_path: Path, monkeypatch) -> None:
         calls.append(kwargs["solc"])
         raise RuntimeError('Source "./A.sol" not found: File not found')
 
-    monkeypatch.setattr(extract_module, "solc_candidates", lambda path, version=None: [("0.8.20", Path("/solc-0.8.20")), ("0.8.10", Path("/solc-0.8.10"))])
+    monkeypatch.setattr(extract_module, "solc_candidates", lambda path, version=None, **_: [("0.8.20", Path("/solc-0.8.20")), ("0.8.10", Path("/solc-0.8.10"))])
     monkeypatch.setattr(extract_module, "Slither", failing_slither)
     with pytest.raises(ExtractError) as raised:
         extract(source)
@@ -132,7 +132,7 @@ def _parser_failures(monkeypatch, count: int) -> list[str]:
         raise RuntimeError("ParserError: Expected ';' but got 'Identifier'")
 
     candidates = [(f"0.8.{patch}", Path(f"/solc-0.8.{patch}")) for patch in range(count)]
-    monkeypatch.setattr(extract_module, "solc_candidates", lambda path, version=None: candidates)
+    monkeypatch.setattr(extract_module, "solc_candidates", lambda path, version=None, **_: candidates)
     monkeypatch.setattr(extract_module, "Slither", failing_slither)
     return calls
 
@@ -158,3 +158,110 @@ def test_retry_cap_is_configurable_and_reported(tmp_path: Path, monkeypatch) -> 
     assert len(calls) == 12 and "stopped after" not in str(raised.value)
     with pytest.raises(ValueError, match="positive"):
         extract(source, max_solc_tries=0)
+
+
+ONLY_04 = [(0, 4, patch) for patch in range(27)]
+RELEASES = (*ONLY_04, (0, 5, 0), (0, 5, 17), (0, 6, 0), (0, 6, 12), (0, 8, 20))
+
+
+def _only_04(monkeypatch, releases=RELEASES) -> list[str]:
+    """Simulate only 0.4.x installed and a fixed release list; record installs instead of running them."""
+    installs: list[str] = []
+    monkeypatch.setattr(solc, "installed_solc_versions", lambda: list(ONLY_04))
+    monkeypatch.setattr(solc, "known_releases", lambda: releases)
+    monkeypatch.setattr(solc, "install_solc", lambda version: installs.append(version) or False)
+    return installs
+
+
+def test_missing_compiler_is_reported_not_substituted(tmp_path: Path, monkeypatch) -> None:
+    installs = _only_04(monkeypatch)
+    source = tmp_path / "New.sol"
+    source.write_text("pragma solidity ^0.6.0;\ncontract C {}\n", encoding="utf-8")
+    with pytest.raises(solc.SolcUnavailable) as raised:
+        solc_candidates(source)
+    message = str(raised.value)
+    assert "'^0.6.0'" in message and "installed: 0.4.0-0.4.26" in message and "`solc-select install 0.6.12`" in message
+    assert classify_compile_error(message) == "pragma_mismatch" and installs == []
+    with pytest.raises(ExtractError) as extracted:
+        extract(source)
+    assert extracted.value.attempts == [] and classify_compile_error(str(extracted.value)) == "pragma_mismatch"
+
+
+def test_missing_compiler_without_release_list(tmp_path: Path, monkeypatch) -> None:
+    _only_04(monkeypatch, releases=None)
+    source = tmp_path / "New.sol"
+    source.write_text("pragma solidity ^0.6.0;\ncontract C {}\n", encoding="utf-8")
+    with pytest.raises(solc.SolcUnavailable, match="release list is unavailable") as raised:
+        solc_candidates(source)
+    assert "installed: 0.4.0-0.4.26" in str(raised.value) and classify_compile_error(str(raised.value)) == "pragma_mismatch"
+
+
+def test_impossible_and_conflicting_pragmas(tmp_path: Path, monkeypatch) -> None:
+    _only_04(monkeypatch)
+    impossible = tmp_path / "Impossible.sol"
+    impossible.write_text("pragma solidity ^0.5.25;\ncontract C {}\n", encoding="utf-8")
+    with pytest.raises(solc.SolcUnavailable, match="names no solc release") as raised:
+        solc_candidates(impossible)
+    assert classify_compile_error(str(raised.value)) == "impossible_pragma"
+    # Pragmas that conflict with each other keep the per-pragma retry ladder.
+    assert solc.diagnose_pragmas(["^0.4.24", "^0.6.0"], ONLY_04, RELEASES) is None
+    assert solc.diagnose_pragmas([">=0.6.0 <0.5.0"], ONLY_04, None) is None
+    # Syntax the scanner cannot parse is never declared impossible.
+    assert solc.diagnose_pragmas(["0.4.x"], ONLY_04, RELEASES) is None
+    assert solc.diagnose_pragmas(["^0.4.24"], ONLY_04, RELEASES) is None
+
+
+def test_auto_install_installs_newest_matching_release(tmp_path: Path, monkeypatch) -> None:
+    installed = list(ONLY_04)
+    installs: list[str] = []
+    monkeypatch.setattr(solc, "installed_solc_versions", lambda: list(installed))
+    monkeypatch.setattr(solc, "known_releases", lambda: RELEASES)
+
+    def fake_install(version: str) -> bool:
+        installs.append(version)
+        installed.append(tuple(map(int, version.split("."))))
+        return True
+
+    monkeypatch.setattr(solc, "install_solc", fake_install)
+    source = tmp_path / "New.sol"
+    source.write_text("pragma solidity ^0.6.0;\ncontract C {}\n", encoding="utf-8")
+    assert [version for version, _ in solc_candidates(source, auto_install=True)] == ["0.6.12"]
+    assert installs == ["0.6.12"]
+    monkeypatch.setattr(solc, "artifact_path", lambda item: Path("/missing"))
+    assert solc_candidates(source, "0.8.20", auto_install=True)[0][0] == "0.8.20" and installs[-1] == "0.8.20"
+
+
+def test_install_solc_uses_solc_select(monkeypatch, tmp_path: Path) -> None:
+    binary = tmp_path / "solc-0.6.12"
+    calls: list[list[str]] = []
+    monkeypatch.setattr(solc.tempfile, "gettempdir", lambda: str(tmp_path))
+    monkeypatch.setattr(solc, "artifact_path", lambda item: binary)
+    monkeypatch.setattr(solc, "install_artifacts", lambda versions, silent=False: calls.append(versions) or binary.write_text("") or True)
+    assert solc.install_solc("0.6.12") and calls == [["0.6.12"]]
+    assert solc.install_solc("0.6.12") and calls == [["0.6.12"]]
+
+
+def test_preflight_counts(tmp_path: Path, monkeypatch) -> None:
+    _only_04(monkeypatch)
+    for name, text in {
+        "Old.sol": "pragma solidity ^0.4.24; contract A {}",
+        "New.sol": "pragma solidity ^0.6.0; contract B {}",
+        "Bad.sol": "pragma solidity ^0.5.25; contract C {}",
+        "Mixed.sol": "pragma solidity ^0.4.24; pragma solidity ^0.6.0; contract D {}",
+        "None.sol": "contract E {}",
+    }.items():
+        (tmp_path / name).write_text(text, encoding="utf-8")
+    report = solc.preflight(sorted(tmp_path.glob("*.sol")))
+    assert report["needed"] == {"0.4.26": 1, "0.6.12": 1} and report["missing_versions"] == ["0.6.12"]
+    assert report["install_command"] == "solc-select install 0.6.12"
+    assert (report["installed"], report["missing"], report["impossible"], report["conflicting"], report["no_pragma"]) == (1, 1, 1, 1, 1)
+
+
+def test_project_compilation_does_not_need_solc_on_path(monkeypatch) -> None:
+    import shutil
+
+    which = shutil.which
+    monkeypatch.setattr(shutil, "which", lambda name, *args, **kwargs: None if Path(name).name == "solc" else which(name, *args, **kwargs))
+    monkeypatch.setenv("PATH", "")
+    graph = extract(Path(__file__).parent / "fixtures" / "project", solc_version="0.8.20")
+    assert graph["graph"]["solc_version"] == "0.8.20" and graph["nodes"]

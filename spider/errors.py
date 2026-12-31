@@ -18,6 +18,8 @@ def classify_compile_error(text: str | None) -> str:
         return "timeout"
     if "expected identifier" in lowered and ("lparen" in lowered or "constructor" in lowered):
         return "constructor_lparen"
+    if "names no solc release" in lowered:
+        return "impossible_pragma"
     if (
         "source file requires different compiler version" in lowered
         or "no installed solc satisfies" in lowered

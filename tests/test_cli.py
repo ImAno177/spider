@@ -76,3 +76,17 @@ def test_cli_compiler_selection_options(tmp_path: Path) -> None:
         assert {source: (record["status"], record.get("omitted_sections")) for source, record in records.items()} == {"Flattened.sol": ("ok", None), "Helper.sol": ("ok", None), **expected}
         if not flags:
             assert records["Main.sol"]["error_class"] == "pragma_mismatch"
+
+
+def test_batch_preflight_and_flags(tmp_path: Path) -> None:
+    corpus = tmp_path / "corpus"
+    corpus.mkdir()
+    shutil.copy(FIXTURES / "Control.sol", corpus / "Control.sol")
+    # Every pragma is satisfied by an installed compiler, so no release lookup or install runs.
+    result = _run("spider.batch", str(corpus), "--preflight")
+    report = json.loads(result.stdout.splitlines()[-1])
+    assert (report["files"], report["installed"], report["missing_versions"], report["install_command"]) == (1, 1, [], None)
+    assert result.stdout.startswith("needed: 0.4.") and not (tmp_path / "review").exists()
+    assert "output is required" in _run("spider.batch", str(corpus), check=False).stderr
+    for module in ("spider", "spider.batch"):
+        assert "--auto-install-solc" in _run(module, "--help").stdout

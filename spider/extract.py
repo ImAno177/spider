@@ -9,6 +9,9 @@ from pathlib import Path
 from typing import Any
 
 from crytic_compile import CryticCompile
+from crytic_compile.compilation_unit import CompilationUnit
+from crytic_compile.compiler.compiler import CompilerVersion
+from crytic_compile.platform import solc_standard_json as _standard_json
 from crytic_compile.platform.solc_standard_json import SolcStandardJson
 from slither.core.declarations import contract as _slither_contract
 from slither.core.declarations import function_top_level as _slither_function_top_level
@@ -28,7 +31,7 @@ from slither.visitors.slithir import expression_to_slithir as _slither_expressio
 from ._builder import build_graph as _build_graph
 from ._graph import DOT_REPRESENTATIONS, _canonical_path, to_dot
 from .errors import classify_compile_error
-from .solc import installed_solc_versions, pragma_conflict, solc_candidates, solidity_sources, split_sections
+from .solc import SolcUnavailable, installed_solc_versions, pragma_conflict, solc_candidates, solidity_sources, split_sections
 
 __all__ = ["DOT_REPRESENTATIONS", "ExtractError", "extract", "to_dot"]
 
@@ -344,6 +347,31 @@ _slither_expression.ExpressionToSlithIR._visit_conditional_expression = _visit_c
 _slither_expression.ExpressionToSlithIR._post_conditional_expression = _post_constant_conditional
 
 
+class _SelectedSolcStandardJson(SolcStandardJson):
+    """Standard JSON compilation that runs the given `solc` binary.
+
+    Upstream `SolcStandardJson.compile` reads the version from `solc` but then
+    runs the bare name `solc` from PATH. Run the selected binary instead and keep
+    the recorded compiler name unchanged.
+    """
+
+    def compile(self, crytic_compile: CryticCompile, **kwargs: Any) -> None:
+        solc = kwargs.get("solc", "solc")
+        working_dir = kwargs.get("solc_working_dir")
+        unit = CompilationUnit(crytic_compile, "standard_json")
+        settings = self.to_dict().get("settings", {}).get("optimizer", {})
+        unit.compiler_version = CompilerVersion(
+            compiler="solc",
+            version=_standard_json.get_version(solc, kwargs.get("solc_env")),
+            optimized=_standard_json.is_optimized(kwargs.get("solc_args", "")) or settings.get("enabled", False),
+            optimize_runs=settings.get("runs", None),
+        )
+        _standard_json.add_optimization(self._json, unit.compiler_version.optimized, unit.compiler_version.optimize_runs)
+        executable = CompilerVersion(compiler=solc, version=unit.compiler_version.version, optimized=unit.compiler_version.optimized)
+        output = _standard_json.run_solc_standard_json(self.to_dict(), executable, solc_disable_warnings=kwargs.get("solc_disable_warnings", False), working_dir=working_dir)
+        _standard_json.parse_standard_json_output(output, unit, solc_working_dir=working_dir)
+
+
 def _project_compilation(
     project: Path,
     source_files: list[Path],
@@ -384,7 +412,7 @@ def _project_compilation(
                 raise ValueError(f"remapping source resolves to conflicting contents: {key}")
             sources[key] = {"content": content}
 
-    standard_json = SolcStandardJson({"language": "Solidity", "sources": sources, "settings": {"remappings": remappings}})
+    standard_json = _SelectedSolcStandardJson({"language": "Solidity", "sources": sources, "settings": {"remappings": remappings}})
     if "--optimize" in solc_args:
         standard_json.to_dict()["settings"]["optimizer"] = {"enabled": True}
     if "--via-ir" in solc_args:
@@ -435,13 +463,16 @@ def extract(
     *,
     first_section: bool = False,
     max_solc_tries: int | None = None,
+    auto_install_solc: bool = False,
 ) -> dict[str, Any]:
     """Return one CPG for a Solidity entry file or plain project directory.
 
     A source whose pragmas no installed compiler satisfies together fails,
     unless `first_section` compiles only its first pragma section and records
     the rest in `graph["omitted_sections"]`. `max_solc_tries` caps distinct
-    compiler versions (default: `SPIDER_MAX_SOLC_TRIES`, else 8).
+    compiler versions (default: `SPIDER_MAX_SOLC_TRIES`, else 8). `auto_install_solc`
+    installs, through solc-select, the newest release that satisfies the pragmas
+    (or the requested `solc_version`) when none is installed.
     """
     if max_solc_tries is not None and max_solc_tries < 1:
         raise ValueError("max_solc_tries must be positive")
@@ -449,6 +480,11 @@ def extract(
     path = Path(path).resolve()
     project_input = path.is_dir()
     source_files = solidity_sources(path)
+    try:
+        # Before splitting sections: an auto-installed compiler changes the installed set.
+        candidates = solc_candidates(path, solc_version, auto_install=auto_install_solc)
+    except SolcUnavailable as error:
+        raise ExtractError(str(error), []) from error
     sources = {str(source): source.read_bytes() for source in source_files}
     truncated: dict[Path, str] = {}
     omitted: list[dict[str, Any]] = []
@@ -471,7 +507,6 @@ def extract(
         target, options = path.relative_to(path.anchor).as_posix(), {"solc_working_dir": path.anchor}
     else:
         target, options = str(path), {}
-    candidates = solc_candidates(path, solc_version)
     for selected_solc, solc in candidates[:max_tries]:
         for solc_args in _solc_attempts(selected_solc):
             try:

@@ -42,8 +42,11 @@ solc-select install 0.8.20
 spider path/to/dapp out/dapp.json --export calls=out/calls.dot
 ```
 
-Install more compiler versions for projects with older pragmas. Spider records
-the selected compiler and package versions in graph metadata.
+Install more compiler versions for projects with older pragmas, or pass
+`--auto-install-solc` to let Spider install the newest release a pragma needs.
+Spider calls the selected `solc-select` binary directly, so `solc` need not be
+on `PATH`. It records the selected compiler and package versions in graph
+metadata.
 
 <details>
 <summary>Install pinned runtime dependencies explicitly</summary>
@@ -180,16 +183,33 @@ spider-batch dataset/ out/corpus --timeout 30 --workers 8
 Results are written to `graphs/`, `manifest.jsonl`, and `summary.json`.
 `--workers` defaults to the CPU count; manifest order is always sorted by
 source path. Failed inputs remain explicit manifest records with an
-`error_class` (`parser`, `undeclared`, `pragma_mismatch`, `missing_import`,
-`constructor_lparen`, `timeout`, `crash`, or `other`), and `summary.json` counts them.
+`error_class` (`parser`, `undeclared`, `pragma_mismatch`, `impossible_pragma`,
+`missing_import`, `constructor_lparen`, `timeout`, `crash`, or `other`), and
+`summary.json` counts them.
+
+Check compiler coverage before a long run. `--preflight` compiles nothing and
+needs no output directory. It prints the versions the corpus needs, the
+installed versions, the `solc-select install` command for the missing ones, and
+counts of files with conflicting, impossible, or unparsed pragmas. Add
+`--auto-install-solc` to install the missing releases.
+
+```bash
+spider-batch dataset/ --preflight
+```
 
 ### Compiler selection
 
 Spider tries installed `solc` releases that satisfy every pragma, earliest
 minor family first and newest patch first; sources using `constructor(` try
 0.4.22+ first, and a source without a pragma tries the newest patch of each
-minor family, oldest first. Only when no installed release satisfies the pragmas does it
-fall back to per-pragma matches, the pinned minor family, and a fixed list.
+minor family, oldest first. When no installed release satisfies the pragmas, Spider checks
+`solc-select`'s release list before compiling. If a release satisfies them, it
+fails with `pragma_mismatch`, the constraint, the installed versions, and a
+`solc-select install X.Y.Z` command, or installs that release under
+`--auto-install-solc`. If a pragma names no release (`^0.5.25`), it fails with
+`impossible_pragma`. Offline, the error says the release list is unavailable.
+Only pragmas that conflict with each other, or that Spider cannot parse, fall
+back to per-pragma matches, the pinned minor family, and a fixed list.
 Each compiler is tried plain, then with `--optimize` (and `--via-ir` from
 0.8.13) for code-generation failures only. Source errors move to the next
 compiler, and a missing import stops at once. Cap distinct versions with

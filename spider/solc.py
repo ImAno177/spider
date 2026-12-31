@@ -2,11 +2,13 @@
 
 from __future__ import annotations
 
+import functools
 import os
 import re
+import tempfile
 from pathlib import Path
 
-from solc_select.solc_select import artifact_path, installed_versions
+from solc_select.solc_select import artifact_path, get_available_versions, install_artifacts, installed_versions
 
 Version = tuple[int, int, int]
 
@@ -184,24 +186,177 @@ def expand_candidates(expressions: list[str], versions: list[Version], uses_cons
     return list(dict.fromkeys(order + fallback))
 
 
+class SolcUnavailable(ValueError):
+    """No usable compiler exists for the requested version or pragmas; retrying cannot help."""
+
+
 def installed_solc_versions() -> list[Version]:
     return sorted(tuple(map(int, item.split("."))) for item in installed_versions() if artifact_path(item).is_file())
 
 
-def solc_candidates(path: str | Path, version: str | None = None) -> list[tuple[str, Path]]:
-    """Return `(version, binary)` pairs to try for a file or project, most likely first."""
+@functools.lru_cache(maxsize=1)
+def known_releases() -> tuple[Version, ...] | None:
+    """Return every release solc-select can install, or None when the list is unavailable (offline)."""
+    try:
+        return tuple(sorted(tuple(map(int, item.split("."))) for item in get_available_versions()))
+    except Exception:
+        return None
+
+
+def _parses(expression: str) -> bool:
+    for branch in expression.split("||"):
+        position, found = 0, False
+        for token in TOKEN_RE.finditer(branch):
+            if branch[position : token.start()].strip():
+                return False
+            found, position = True, token.end()
+        if not found or branch[position:].strip():
+            return False
+    return True
+
+
+def _grid(expressions: list[str]) -> list[Version]:
+    # Every pragma bound is an integer triple, so a satisfiable range contains a
+    # version no component of which exceeds the largest bound plus one.
+    limits = [0, 0, 0]
+    for expression in expressions:
+        for token in TOKEN_RE.finditer(expression):
+            for index, value in enumerate(token.groups()[1:]):
+                limits[index] = max(limits[index], min(int(value or 0), 200))
+    return [(major, minor, patch) for major in range(limits[0] + 2) for minor in range(limits[1] + 2) for patch in range(limits[2] + 2)]
+
+
+def summarize_versions(versions: list[Version]) -> str:
+    """Render versions compactly, collapsing contiguous patch runs: `0.4.0-0.4.26, 0.5.17`."""
+    parts: list[str] = []
+    for version in sorted(versions):
+        if parts and parts[-1][1][:2] == version[:2] and parts[-1][1][2] + 1 == version[2]:
+            parts[-1] = (parts[-1][0], version)
+        else:
+            parts.append((version, version))
+    return ", ".join(_fmt(low) if low == high else f"{_fmt(low)}-{_fmt(high)}" for low, high in parts) or "none"
+
+
+def diagnose_pragmas(expressions: list[str], installed: list[Version], releases: tuple[Version, ...] | None) -> tuple[str, str | None] | None:
+    """Classify pragmas no installed compiler satisfies.
+
+    Returns `("missing", release)` when a release satisfies every pragma (release is
+    None when the release list is unavailable), `("impossible", None)` when some
+    pragma names no release at all, and None when the pragmas are satisfied,
+    conflict with each other, or use syntax this scanner does not parse; those
+    keep the compiler retry ladder.
+    """
+    constraints = [expression for expression in expressions if expression]
+    if not constraints or compatible_versions(constraints, installed) or not all(_parses(item) for item in constraints):
+        return None
+    if releases is not None:
+        universe = sorted(set(releases) | set(installed))
+        matching = [version for version in universe if all(_satisfies(version, item) for item in constraints)]
+        if matching:
+            return "missing", _fmt(max(matching))
+        if any(not any(_satisfies(version, item) for version in universe) for item in set(constraints)):
+            return "impossible", None
+        return None
+    grid = _grid(constraints)
+    if any(all(_satisfies(version, item) for item in constraints) for version in grid):
+        return "missing", None
+    return None
+
+
+def _unavailable_message(constraints: list[str], installed: list[Version], kind: str, release: str | None) -> str:
+    shown = ", ".join(f"'{item}'" for item in sorted(set(constraints)))
+    if kind == "impossible":
+        return f"Pragma {shown} names no solc release; installing compilers cannot help (installed: {summarize_versions(installed)})"
+    message = f"No installed solc satisfies pragma {shown}; installed: {summarize_versions(installed)}"
+    if release is None:
+        return message + "; the solc release list is unavailable, so no install command can be suggested"
+    return message + f"; run `solc-select install {release}` or pass --auto-install-solc"
+
+
+def install_solc(version: str) -> bool:
+    """Install one solc release through solc-select, serialized across processes."""
+    lock_path = Path(tempfile.gettempdir()) / f"spider-solc-install-{version}.lock"
+    with open(lock_path, "a+") as lock:
+        try:
+            import fcntl
+
+            fcntl.flock(lock, fcntl.LOCK_EX)
+        except ImportError:  # Windows: no advisory lock; solc-select skips installed versions
+            pass
+        if not artifact_path(version).is_file():
+            install_artifacts([version], silent=True)
+    return artifact_path(version).is_file()
+
+
+def _pragmas(source_files: list[Path], installed: list[Version]) -> tuple[list[str], bool]:
+    texts = [blank_non_code(compile_segment(_read(source), installed)) for source in source_files]
+    expressions = [match.group(1).strip() for text in texts for match in PRAGMA_RE.finditer(text)]
+    return expressions, any(CONSTRUCTOR_RE.search(text) for text in texts)
+
+
+def solc_candidates(path: str | Path, version: str | None = None, *, auto_install: bool = False) -> list[tuple[str, Path]]:
+    """Return `(version, binary)` pairs to try for a file or project, most likely first.
+
+    Raise SolcUnavailable instead of trying compilers solc would reject: when no
+    installed release satisfies the pragmas but one exists (unless `auto_install`
+    installs it), or when a pragma names no release.
+    """
     if version is not None:
         binary = artifact_path(version)
-        if not binary.is_file():
-            raise ValueError(f"solc {version} is not installed; run `solc-select install {version}`")
+        if not binary.is_file() and not (auto_install and install_solc(version)):
+            raise SolcUnavailable(f"solc {version} is not installed; run `solc-select install {version}`")
         return [(version, binary)]
     source_files = solidity_sources(path)
     installed = installed_solc_versions()
-    texts = [blank_non_code(compile_segment(_read(source), installed)) for source in source_files]
-    expressions = [match.group(1).strip() for text in texts for match in PRAGMA_RE.finditer(text)]
-    uses_constructor = any(CONSTRUCTOR_RE.search(text) for text in texts)
+    expressions, uses_constructor = _pragmas(source_files, installed)
+    if (problem := diagnose_pragmas(expressions, installed, None)) is not None:
+        # Only a pragma installed compilers cannot satisfy pays for the release lookup.
+        problem = diagnose_pragmas(expressions, installed, known_releases())
+    if problem is not None:
+        kind, release = problem
+        if not (kind == "missing" and release and auto_install and install_solc(release)):
+            raise SolcUnavailable(_unavailable_message(expressions, installed, kind, release))
+        installed = installed_solc_versions()
+        expressions, uses_constructor = _pragmas(source_files, installed)
     selected = expand_candidates(expressions, installed, uses_constructor)
     if not selected:
         constraints = sorted(set(filter(None, expressions)))
-        raise ValueError(f"No installed solc satisfies {constraints!r}" if constraints else "No installed solc satisfies missing pragma")
+        raise SolcUnavailable(f"No installed solc satisfies {constraints!r}" if constraints else "No installed solc satisfies missing pragma")
     return [(item, artifact_path(item)) for item in selected]
+
+
+def preflight(files: list[Path]) -> dict[str, object]:
+    """Report, without compiling, the compilers a corpus needs and which are missing."""
+    installed = installed_solc_versions()
+    releases = known_releases()
+    needed: dict[str, int] = {}
+    missing: dict[str, int] = {}
+    counts = {"files": len(files), "no_pragma": 0, "installed": 0, "missing": 0, "missing_unknown_release": 0, "conflicting": 0, "impossible": 0, "unparsed": 0}
+    for source in files:
+        expressions = [item for item in _pragmas([source], installed)[0] if item]
+        if not expressions:
+            counts["no_pragma"] += 1
+        elif selected := compatible_versions(expressions, installed):
+            counts["installed"] += 1
+            needed[selected[0]] = needed.get(selected[0], 0) + 1
+        elif not all(_parses(item) for item in expressions):
+            counts["unparsed"] += 1
+        elif (problem := diagnose_pragmas(expressions, installed, releases)) is None:
+            counts["conflicting"] += 1
+        elif problem[0] == "impossible":
+            counts["impossible"] += 1
+        elif problem[1] is None:
+            counts["missing_unknown_release"] += 1
+        else:
+            counts["missing"] += 1
+            needed[problem[1]] = needed.get(problem[1], 0) + 1
+            missing[problem[1]] = missing.get(problem[1], 0) + 1
+    order = lambda item: tuple(map(int, item.split(".")))  # noqa: E731
+    return {
+        **counts,
+        "needed": dict(sorted(needed.items(), key=lambda pair: order(pair[0]))),
+        "installed_versions": summarize_versions(installed),
+        "missing_versions": sorted(missing, key=order),
+        "release_list": releases is not None,
+        "install_command": f"solc-select install {' '.join(sorted(missing, key=order))}" if missing else None,
+    }

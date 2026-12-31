@@ -47,9 +47,21 @@ passed as Standard JSON content under the file's real absolute source-unit name,
 compiled from the filesystem root, so relative imports, byte offsets, and node
 paths match the original file and nothing is written next to the source.
 
-solc rejects any source whose pragma it does not satisfy, so the fallback
-ladder (per-pragma matches, the pinned minor family, then a fixed list) runs
-only when no installed release satisfies every pragma. Each compiler is tried
+solc rejects any source whose pragma it does not satisfy. When no installed
+release satisfies every pragma, `diagnose_pragmas` decides before compiling.
+It checks the pragmas against `solc-select`'s release list, fetched once per
+process and only on this path. If some release satisfies them all,
+`SolcUnavailable` reports the constraint, the installed versions, and the
+newest matching release's `solc-select install` command (`pragma_mismatch`).
+`auto_install_solc=True` / `--auto-install-solc` installs that release under a
+per-version file lock instead. If a pragma matches no release, extraction fails
+as `impossible_pragma`. Offline, a range that any version satisfies is reported
+as a missing compiler with no install command. Substituting an incompatible
+compiler would only reproduce solc's version error. The fallback ladder
+(per-pragma matches, the pinned minor family, then a fixed list) remains for
+pragmas that conflict with each other and for syntax the scanner does not
+parse, where solc is the only authority. `spider-batch --preflight` applies
+the same classification to each corpus file without compiling. Each compiler is tried
 plain, then with `--optimize`, then with `--via-ir --optimize` from 0.8.13.
 Optimizer flags only fix code generation failures, so a parser, declaration,
 constructor, or pragma error moves straight to the next compiler, and a
@@ -85,7 +97,9 @@ For a file input, Slither compiles that entry source and resolves its imports.
 For a directory input, Spider recursively discovers `.sol` files and submits
 their original contents to one Solidity Standard JSON compilation. The selected
 compiler must satisfy every discovered non-empty pragma. Remapping targets are
-added to the same input when they resolve to local directories.
+added to the same input when they resolve to local directories. Upstream
+`SolcStandardJson` runs the bare name `solc` from `PATH`, so Spider's subclass
+runs the selected `solc-select` binary and records the compiler name unchanged.
 
 Directory extraction does not flatten source text. Flattening runs after a
 project has already compiled and rewrites declarations into generated source
