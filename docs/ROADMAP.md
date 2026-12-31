@@ -5,11 +5,12 @@ inferred relations separate from compiler-resolved facts.
 
 ## Planned
 
-- Add query helpers for common graph traversals.
+- Add a Joern-style query layer for common traversals (callers, reaching
+  definitions, taint-style paths) over the JSON graph.
 - Publish a machine-readable schema reference and version compatibility table.
 - Extend directory extraction to framework-managed build configurations while
   preserving the plain Standard JSON path.
-- Benchmark extraction and validation on larger multi-file projects.
+- Benchmark extraction on larger multi-file projects.
 - Expand compiler and fixture coverage for custom errors, user-defined value
   types, and recent Solidity syntax.
 

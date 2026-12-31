@@ -6,29 +6,25 @@ These instructions apply to the entire Spider repository.
 
 | Path | Responsibility |
 | --- | --- |
-| `spider/extract.py` | Public extraction API, Slither compatibility, and project compilation. |
+| `spider/extract.py` | Public extraction API, Slither shims, retry ladder, and project compilation. |
 | `spider/_builder.py` | Build CPG semantics from a compiled Slither unit. |
-| `spider/_graph.py` | Graph primitives, metadata, canonicalization, and DOT rendering. |
-| `spider/schema.py` | Public graph format identifier shared by code and CI. |
-| `spider/verify.py` | Recompute and validate graph invariants. |
-| `spider/solc.py` | Select and fingerprint compatible Solidity compilers. |
+| `spider/_graph.py` | Graph primitives, format identifier, metadata, canonicalization, and DOT rendering. |
+| `spider/solc.py` | Scan pragmas and order compatible installed Solidity compilers. |
+| `spider/errors.py` | Classify compiler failures. |
 | `spider/__main__.py` | `spider` extraction and multi-view export CLI. |
-| `spider/batch.py` | Isolated corpus extraction. |
-| `spider/vulnerability.py` | Explainable vulnerability rules, optional model scoring, subgraph union, and DOT. |
-| `spider/train_vulnerability.py` | Optional eight-class model training and artifact reports. |
-| `scripts/evaluate_vulnerability_recall.py` | Reproducible source-line recall and bounded-subgraph evaluation. |
-| `tests/test_extract.py` | Semantic and mutation regression gate. |
+| `spider/batch.py` | Isolated, parallel corpus extraction. |
+| `tests/test_cpg.py` | Graph content and structural regression gate. |
 | `docs/SCHEMA.md` | Public graph contract. |
 
-Keep extractor and verifier semantics synchronized. Executable code overrides
-prose only after the schema documentation and tests are updated.
+Executable code overrides prose only after the schema documentation and tests
+are updated.
 
 ## Required checks
 
 ```bash
 python -m pytest -q
 python -m ruff check .
-python -m compileall -q spider tests scripts
+python -m compileall -q spider tests
 python -m pip wheel . --no-deps --wheel-dir out/wheels
 ```
 
@@ -57,7 +53,7 @@ handling, graph semantics, imports, or interprocedural behavior.
 
 - Target Python 3.10 or newer.
 - Prefer standard-library data structures and indexed lookups on hot paths.
-- Fix semantic bugs at shared extraction or validation points.
+- Fix semantic bugs at shared extraction points.
 - Sort unordered Slither collections whenever they can affect output.
 - Preserve source spans and Solidity-specific labels.
 - Keep CLI failures visible and non-zero.
@@ -67,10 +63,12 @@ handling, graph semantics, imports, or interprocedural behavior.
 ## Test rules
 
 - Add the smallest fixture that reproduces a semantic bug.
-- Add mutation coverage when the verifier should reject corrupted output.
+- Assert graph content directly; every extracted fixture passes `checked()` in
+  `tests/test_cpg.py`.
+- Prove performance changes with byte-identical graphs before and after.
 - Use Solidity 0.4.25 for existing fixtures unless a behavior requires another
   compiler.
-- Never weaken schema, source-anchor, CFG, call, modifier, or compiler checks to
+- Never weaken source-anchor, CFG, call, modifier, or compiler assertions to
   make a test pass.
 
 ## Repository hygiene

@@ -11,7 +11,10 @@ from typing import Any
 
 from crytic_compile import CryticCompile
 from crytic_compile.platform.solc_standard_json import SolcStandardJson
+from slither.core.expressions import literal as _slither_literal
+from slither.core.solidity_types import ElementaryType
 from slither.core.solidity_types import array_type as _slither_array_type
+from slither.core.solidity_types.elementary_type import Fixed, Int, Ufixed, Uint
 from slither.exceptions import SlitherException
 from slither.slither import Slither
 from slither.slithir import convert as _slither_convert
@@ -27,6 +30,8 @@ from .errors import classify_compile_error
 from .solc import first_solidity_segment, solc_candidates, solidity_sources
 
 __all__ = ["DOT_REPRESENTATIONS", "ExtractError", "extract", "to_dot"]
+
+_SOURCE_ERRORS = frozenset({"constructor_lparen", "pragma_mismatch", "parser", "undeclared"})
 
 
 class ExtractError(RuntimeError):
@@ -168,6 +173,29 @@ def _handle_import_aliases_with_recovery(symbol_aliases: list[dict[str, Any]], i
     _slither_import_aliases(recovered, import_directive, scope)
 
 
+# Spider derives data flow from its own CFG reaching definitions and never reads
+# Slither's data-dependency contexts. Their transitive closure is superlinear in
+# function size and dominates extraction time on large contracts, so skip it.
+_slither_compilation_unit_solc.compute_dependency = lambda compilation_unit: None
+
+# Slither 0.11.5 renders every literal by concatenating ~5000 type names into a
+# fresh list and scanning it. An ElementaryType never equals those strings, so
+# the scan is always false for it; keep the exact result without the scan.
+_NUMERIC_TYPE_NAMES = frozenset(Int + Uint + Fixed + Ufixed + ["address"])
+_literal_str = _slither_literal.Literal.__str__
+
+
+def _fast_literal_str(literal: Any) -> str:
+    literal_type = literal.type
+    if literal.subdenomination or not isinstance(literal_type, (ElementaryType, str)):
+        return _literal_str(literal)
+    if isinstance(literal_type, str) and literal_type in _NUMERIC_TYPE_NAMES:
+        return str(_slither_literal.convert_string_to_int(literal.value))
+    return str(literal.value)
+
+
+_slither_literal.Literal.__str__ = _fast_literal_str
+
 # solc 0.5.12 emits numeric ``symbolAliases`` references. Slither rejects them
 # even though the original import statement contains the exact source name.
 _slither_compilation_unit_solc._handle_import_aliases = _handle_import_aliases_with_recovery
@@ -287,11 +315,11 @@ def _project_compilation(
     solc: Path,
     solc_args: str,
     solc_remaps: list[str] | None,
-    contents: dict[Path, str] | None = None,
+    contents: dict[Path, str],
 ) -> Slither:
     sources = {
         source.relative_to(project).as_posix(): {
-            "content": contents[source] if contents is not None and source in contents else source.read_text(encoding="utf-8", errors="replace")
+            "content": contents[source] if source in contents else source.read_text(encoding="utf-8", errors="replace")
         }
         for source in source_files
     }
@@ -330,69 +358,66 @@ def _project_compilation(
     return Slither(compilation)
 
 
+def _max_tries() -> int:
+    try:
+        return max(1, int(os.environ.get("SPIDER_MAX_SOLC_TRIES", "8")))
+    except ValueError:
+        return 8
+
+
+def _solc_attempts(version: str) -> list[str]:
+    attempts = ["", "--optimize"]
+    if tuple(map(int, version.split("."))) >= (0, 8, 13):
+        attempts.append("--via-ir --optimize")
+    return attempts
+
+
 def extract(path: str | Path, solc_remaps: list[str] | None = None, solc_version: str | None = None) -> dict[str, Any]:
     """Return one CPG for a Solidity entry file or plain project directory."""
     path = Path(path).resolve()
     project_input = path.is_dir()
     source_files = solidity_sources(path)
     sources = {str(source): source.read_bytes() for source in source_files}
-    last_error: BaseException | None = None
-    slither: Slither | None = None
-    selected_solc_args = ""
-    compiler_target = path.relative_to(path.anchor).as_posix() if path.drive else str(path)
-    compiler_working_dir = {"solc_working_dir": path.anchor} if path.drive else {}
-    compile_contents: dict[Path, str] = {}
+    # Concatenated corpus files carry a second pragma'd unit; compile only the first.
+    truncated: dict[Path, str] = {}
     for source in source_files:
-        text = source.read_text(encoding="utf-8", errors="replace")
+        text = sources[str(source)].decode("utf-8", errors="replace")
         segment = first_solidity_segment(text)
         if segment != text:
-            compile_contents[source] = segment
-    try:
-        max_tries = int(os.environ.get("SPIDER_MAX_SOLC_TRIES", "8"))
-    except ValueError:
-        max_tries = 8
+            truncated[source] = segment
     attempt_log: list[tuple[str, str, str]] = []
-    tried_versions: set[str] = set()
-    stop = False
-    prefix_dir = tempfile.TemporaryDirectory() if compile_contents and not project_input else nullcontext()
-    with prefix_dir as tmp:
-        dest = Path(tmp) / path.name if tmp else None
-        if dest is not None:
-            dest.write_text(compile_contents[path], encoding="utf-8")
-        for selected_solc, solc in solc_candidates(path, solc_version):
-            if selected_solc not in tried_versions:
-                if len(tried_versions) >= max_tries:
-                    break
-                tried_versions.add(selected_solc)
-            attempts = ["", "--optimize"]
-            if tuple(map(int, selected_solc.split("."))) >= (0, 8, 13):
-                attempts.append("--via-ir --optimize")
-            for selected_solc_args in attempts:
+    first_error: BaseException | None = None
+    with tempfile.TemporaryDirectory() if truncated and not project_input else nullcontext() as scratch:
+        if scratch:
+            single_target = Path(scratch) / path.name
+            single_target.write_text(truncated[path], encoding="utf-8")
+            target, options = str(single_target), {}
+        elif path.drive:
+            # solc 0.8.11 on Windows drops the drive prefix from absolute source-unit
+            # names. Compile a drive-relative target from the drive root instead.
+            target, options = path.relative_to(path.anchor).as_posix(), {"solc_working_dir": path.anchor}
+        else:
+            target, options = str(path), {}
+        for selected_solc, solc in solc_candidates(path, solc_version)[: _max_tries()]:
+            for solc_args in _solc_attempts(selected_solc):
                 try:
                     if project_input:
-                        compiled = _project_compilation(path, source_files, solc, selected_solc_args, solc_remaps, compile_contents or None)
-                    elif dest is not None:
-                        compiled = Slither(str(dest), solc_remaps=solc_remaps, solc=str(solc), solc_args=selected_solc_args)
+                        compiled = _project_compilation(path, source_files, solc, solc_args, solc_remaps, truncated)
                     else:
-                        # solc 0.8.11 on Windows drops the drive prefix from absolute
-                        # source-unit names. Compile a drive-relative target while
-                        # preserving its directory hierarchy for relative imports.
-                        compiled = Slither(compiler_target, solc_remaps=solc_remaps, solc=str(solc), solc_args=selected_solc_args, **compiler_working_dir)
+                        compiled = Slither(target, solc_remaps=solc_remaps, solc=str(solc), solc_args=solc_args, **options)
                     if not compiled.contracts:
                         raise RuntimeError("No contracts were found")
-                    slither = compiled
-                    break
+                    return _build_graph(compiled, path, sources, source_files, selected_solc, solc_args, project_input)
                 except (Exception, SystemExit) as error:
-                    last_error = error
+                    first_error = first_error or error
                     error_class = classify_compile_error(str(error))
-                    attempt_log.append((selected_solc, selected_solc_args, error_class))
-                    if error_class == "missing_import":
-                        stop = True
+                    attempt_log.append((selected_solc, solc_args, error_class))
+                    if error_class == "missing_import" or error_class in _SOURCE_ERRORS:
+                        # Optimizer/IR flags only help code generation failures.
                         break
-            if slither is not None or stop:
+            if attempt_log and attempt_log[-1][2] == "missing_import":
                 break
-        if slither is None:
-            last_text = "" if last_error is None else str(last_error)
-            tried = "; ".join(f"{version}/{args}/{cls}" for version, args, cls in attempt_log)
-            raise ExtractError(f"{last_text}\n[spider] tried: {tried}", attempt_log) from last_error
-        return _build_graph(slither, path, sources, source_files, selected_solc, selected_solc_args, project_input)
+    # The first candidate is the most pragma-compatible compiler, so its
+    # diagnostic is the real cause; later attempts mostly report mismatches.
+    tried = "; ".join(f"{version}/{args}/{cls}" for version, args, cls in attempt_log)
+    raise ExtractError(f"{first_error or 'No solc candidate was attempted'}\n[spider] tried: {tried}", attempt_log) from first_error

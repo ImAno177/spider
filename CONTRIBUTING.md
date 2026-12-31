@@ -1,7 +1,7 @@
 # Contributing to Spider
 
 Contributions must preserve compiler-derived Solidity semantics, deterministic
-output, and validator coverage.
+output, and test coverage of graph content.
 
 ## Development setup
 
@@ -14,9 +14,7 @@ python -m pip install -e '.[dev]'
 Install the Solidity compiler versions required by the fixtures:
 
 ```bash
-solc-select install 0.4.25
-solc-select install 0.8.11
-solc-select install 0.8.20
+solc-select install 0.4.25 0.6.12 0.8.11 0.8.20
 ```
 
 ## Required checks
@@ -26,7 +24,7 @@ Run all local gates:
 ```bash
 python -m pytest -q
 python -m ruff check .
-python -m compileall -q spider tests scripts
+python -m compileall -q spider tests
 python -m pip wheel . --no-deps --wheel-dir out/wheels
 ```
 
@@ -36,12 +34,11 @@ cross-contract behavior, also run `spider-batch` on a representative corpus.
 ## Change guidelines
 
 - Add the smallest fixture that reproduces a semantic bug.
-- Add a mutation check when the verifier should reject corrupted output.
 - Keep source-resolved facts separate from heuristics. Never encode a guessed
   callback, proxy implementation, or runtime target as a fact.
 - Preserve source spans and deterministic ordering.
 - Update `README.md` and `docs/SCHEMA.md` when the public graph or CLI changes.
-- Do not weaken validation to accept output the extractor cannot justify.
+- Prove performance changes with byte-identical graphs before and after.
 - Keep generated graphs, wheels, caches, and corpus outputs out of commits.
 
 ## Pull request description

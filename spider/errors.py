@@ -1,14 +1,6 @@
-from __future__ import annotations
+"""Classify compiler failures for retry decisions and batch manifests."""
 
-ERROR_CLASSES = (
-    "constructor_lparen",
-    "pragma_mismatch",
-    "missing_import",
-    "parser",
-    "undeclared",
-    "timeout",
-    "other",
-)
+from __future__ import annotations
 
 
 def classify_compile_error(text: str | None) -> str:
@@ -36,6 +28,6 @@ def classify_compile_error(text: str | None) -> str:
         return "missing_import"
     if "undeclared identifier" in lowered or "declarationerror" in lowered or "identifier not found or not unique" in lowered:
         return "undeclared"
-    if "parsererror" in lowered or "expected " in lowered or "syntaxerror" in lowered:
+    if "parsererror" in lowered or "expected" in lowered or "syntaxerror" in lowered:
         return "parser"
     return "other"

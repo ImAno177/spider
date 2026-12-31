@@ -1,7 +1,7 @@
 [project]
 name = "spider-solidity-cpg"
 version = "0.3.0"
-description = "Solidity project code property graph extractor and verifier"
+description = "Solidity-native code property graph extractor"
 readme = "README.md"
 requires-python = ">=3.10"
 dependencies = ["crytic-compile==0.3.11", "slither-analyzer==0.11.5", "solc-select==1.2.0"]
@@ -19,7 +19,6 @@ classifiers = [
 
 [project.optional-dependencies]
 dev = ["pytest>=8,<10", "ruff>=0.12,<1"]
-ml = ["scikit-learn>=1.4,<2"]
 
 [project.urls]
 Homepage = "https://github.com/ImAno177/spider"
@@ -29,8 +28,6 @@ Issues = "https://github.com/ImAno177/spider/issues"
 [project.scripts]
 spider = "spider.__main__:main"
 spider-batch = "spider.batch:main"
-spider-verify = "spider.verify:main"
-spider-train-vulnerability = "spider.train_vulnerability:main"
 
 [tool.setuptools.packages.find]
 include = ["spider*"]

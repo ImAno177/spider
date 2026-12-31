@@ -5,11 +5,12 @@ from __future__ import annotations
 import hashlib
 import json
 from collections import Counter
+from functools import lru_cache
 from importlib.metadata import PackageNotFoundError, version
 from pathlib import Path
 from typing import Any
 
-from .schema import GRAPH_FORMAT
+GRAPH_FORMAT = "spider-cpg/1.0"
 
 _ATTRIBUTE_SCHEMA = "spider-attributes/1"
 _ANCHOR_SCHEMA = "spider-source-anchor/1"
@@ -36,6 +37,7 @@ _ATTRIBUTE_KEYS = (
     "builtin_role",
 )
 
+@lru_cache(maxsize=None)
 def _package_version(distribution: str) -> str:
     try:
         return version(distribution)
@@ -427,15 +429,13 @@ def _canonicalize_graph(data: dict[str, Any]) -> None:
 
     base = {node_id: stable_node_payload(node) for node_id, node in by_id.items()}
     colors = {node_id: hashlib.sha256(payload.encode("utf-8")).hexdigest() for node_id, payload in base.items()}
+    edge_attrs = [
+        json.dumps({key: value for key, value in edge.items() if key not in {"source", "target", "callsite"}}, sort_keys=True, separators=(",", ":"), ensure_ascii=True)
+        for edge in links
+    ]
     for _ in range(8):
         incident: dict[str, list[str]] = {node_id: [] for node_id in by_id}
-        for edge in links:
-            edge_attrs = {
-                key: value
-                for key, value in edge.items()
-                if key not in {"source", "target", "callsite"}
-            }
-            attrs = json.dumps(edge_attrs, sort_keys=True, separators=(",", ":"), ensure_ascii=True)
+        for edge, attrs in zip(links, edge_attrs):
             callsite = colors.get(edge.get("callsite"), "")
             incident[edge["source"]].append(f"O|{attrs}|{colors[edge['target']]}|{callsite}")
             incident[edge["target"]].append(f"I|{attrs}|{colors[edge['source']]}|{callsite}")

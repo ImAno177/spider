@@ -1,0 +1,50 @@
+import json
+import shutil
+import subprocess
+import sys
+from pathlib import Path
+
+from spider import __version__
+
+FIXTURES = Path(__file__).parent / "fixtures"
+
+
+def _run(*args: str, check: bool = True) -> subprocess.CompletedProcess:
+    return subprocess.run([sys.executable, "-m", *args], check=check, capture_output=True, text=True)
+
+
+def test_cli_writes_graph_and_views(tmp_path: Path) -> None:
+    graph_path, calls_dot, xcfg_dot = tmp_path / "bank.json", tmp_path / "calls.dot", tmp_path / "xcfg.dot"
+    _run("spider", str(FIXTURES / "Bank.sol"), str(graph_path), "--solc-version", "0.4.25", "--export", f"calls={calls_dot}", "--export", f"edge:XCFG_CALL={xcfg_dot}")
+    assert json.loads(graph_path.read_text(encoding="utf-8"))["graph"]["solc_version"] == "0.4.25"
+    assert "LOW_LEVEL_CALL" in calls_dot.read_text(encoding="utf-8")
+    assert xcfg_dot.read_text(encoding="utf-8").startswith("digraph")
+
+
+def test_cli_failure_is_visible(tmp_path: Path) -> None:
+    broken = tmp_path / "Broken.sol"
+    broken.write_text("pragma solidity 0.4.25;\ncontract C {", encoding="utf-8")
+    result = _run("spider", str(broken), str(tmp_path / "out.json"), check=False)
+    assert result.returncode == 1 and "[spider] tried:" in result.stderr
+    assert not (tmp_path / "out.json").exists()
+
+
+def test_batch_manifest(tmp_path: Path) -> None:
+    corpus = tmp_path / "corpus"
+    corpus.mkdir()
+    shutil.copy(FIXTURES / "Control.sol", corpus / "Control.sol")
+    (corpus / "Bad.sol").write_text("pragma solidity 0.4.25; contract C {", encoding="utf-8")
+    review = tmp_path / "review"
+    _run("spider.batch", str(corpus), str(review), "--workers", "2")
+    records = {record["source"]: record for record in map(json.loads, (review / "manifest.jsonl").read_text(encoding="utf-8").splitlines())}
+    summary = json.loads((review / "summary.json").read_text(encoding="utf-8"))
+    graph = json.loads((review / "graphs" / "Control.json").read_text(encoding="utf-8"))
+    assert list(records) == ["Bad.sol", "Control.sol"]
+    assert records["Control.sol"]["status"] == "ok" and records["Control.sol"]["selected_solc"] == graph["graph"]["solc_version"]
+    assert records["Bad.sol"]["status"] == "error" and records["Bad.sol"]["error_class"] == "parser"
+    assert (summary["ok"], summary["error"], summary["error_classes"]) == (1, 1, {"parser": 1})
+    assert summary["extractor_version"] == __version__
+
+    timed = tmp_path / "timed"
+    _run("spider.batch", str(corpus), str(timed), "--timeout", "0.001")
+    assert all(json.loads(line)["error_class"] == "timeout" for line in (timed / "manifest.jsonl").read_text(encoding="utf-8").splitlines())

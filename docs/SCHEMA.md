@@ -148,53 +148,9 @@ effect is inherited through a nested resolved call or modifier.
 can be used without treating identifiers or source text as categorical
 vocabulary.
 
-Raw names, code, literal values, IDs, canonical order, and vulnerability labels
-are not included in the learnable-attribute whitelist.
+Raw names, code, literal values, IDs, and canonical order are not included in the learnable-attribute whitelist.
 
 ## Compatibility
-
-### Pinned compilation plans
-
-The optional `compilation_plan` metadata contains a `spider-compilation-plan/1`
-document. `compilation_unit_id` equals its `unit_id`, which is SHA-256 of the
-canonical JSON document excluding `unit_id`. `compilation_plan_digest` hashes
-the complete plan. Canonical JSON uses sorted keys, ASCII escapes and compact
-separators. The verifier checks both digests, the selected compiler version,
-and equality between plan source hashes and the graph source manifest.
-
-Plans contain `project_id`, `sources` (source-unit name to absolute original
-path and SHA-256), `entries`, `settings`, `compiler` (the full binary fingerprint),
-and `dependencies`. Source names are confined relative POSIX paths. Extraction
-copies verified bytes into a run-scoped source tree; graph anchors reference
-that tree, while the plan preserves original paths and hashes. Each graph
-contains exactly one compiler unit; project manifests do not imply cross-unit
-call edges. `environment_origin` distinguishes reconstructed source closures
-from an original project build.
-
-`spider --compilation-plan PLAN OUTPUT` writes the graph atomically and saves
-Standard JSON input/output, raw compiler stdout/stderr, stage status and
-verification results in `OUTPUT_STEM.compilation/` next to the graph. A solc
-success is not a graph success. The `solc_ok`, `slither_ok`, `graph_built` and
-`graph_valid` status fields are independent gates.
-
-When a plan does not pin `optimizer` or `viaIR`, a stack-too-deep compiler
-diagnostic may trigger one explicit recovery attempt using optimizer runs 200
-and `viaIR: true` on a compiler that supports it. The attempt is recorded in
-`compiler-attempts.json` with its complete Standard JSON settings and
-`recovery: "viaIR"`; `input-recovery-viair.json` preserves the exact input.
-Graph metadata exposes the selected settings under
-`compiler_selection.selected_settings`. Pinned settings never receive this
-fallback.
-
-Slither compatibility also recovers named import aliases when legacy solc
-emits a numeric `symbolAliases.foreign` AST reference. Recovery tokenizes the
-original importer while ignoring comments and string literals, then requires a
-single source-backed match; the persisted compiler output remains unchanged.
-
-For synthetic state-initializer functions, Spider folds a conditional
-expression only after Slither's `ConstantFolding` proves its condition is a
-compile-time boolean. This preserves the selected compiler value while leaving
-runtime-dependent conditionals as Slither failures.
 
 Consumers should check `graph.format` before loading a graph and record
 `extractor_version` with derived datasets. Additive node or edge labels may
@@ -205,52 +161,3 @@ A change to required fields, field meanings, anchor units, or relation
 semantics requires a new graph format identifier. Graphs produced by different
 extractor versions should not be mixed in one model artifact without rebuilding
 its vocabulary, canonical hashes, and experiment signature.
-
-## Vulnerability subgraph document
-
-`--vulnerability` adds a separate NetworkX node-link document with format
-`spider-vulnerability-subgraph/1.0`; it does not change the required full CPG
-contract. Its `graph` metadata contains:
-
-| Field | Meaning |
-| --- | --- |
-| `parent_format`, `parent_sha256` | Format and exact serialized SHA-256 of the validated parent CPG. |
-| `selection` | Requested canonical class, `all`, or a bounded unique list of taxonomy classes. |
-| `taxonomy` | Ordered eight-class taxonomy understood by this Spider version. |
-| `detector`, `model_schema`, `localizer_schema` | `rules`, `hybrid`, or `localizer`, plus the optional model/localizer contracts. |
-| `localizer_provenances` | Sorted provenance labels copied from accepted localizer findings. |
-| `gate` (localizer document only) | Optional versioned presence-gate probability, threshold, and `pass`/`abstain` decision; an abstained bridge emits no localizer findings. |
-| `max_hops` | Retrieval closure radius around every finding seed. |
-| `max_nodes` | Requested per-finding node cap for bounded retrieval. All valid seeds are retained; a finding with more seeds than this value may exceed the cap to preserve seed provenance. |
-| `findings` | Ordered class, score, detector, rule, evidence, seed IDs, and selected node IDs. Model-only findings may also include `model_anchor_node_ids` and `model_threshold`. |
-| `node_types`, `edge_types` | Sorted vocabularies present in the unioned subgraph. |
-
-Subgraph nodes preserve their original IDs, canonical order, source anchors,
-and semantic attributes. They add `vulnerability_classes`,
-`vulnerability_findings`, and `vulnerability_seed`. The subset is intentionally
-not recanonicalized: parent IDs are the provenance link. Links preserve their
-parent attributes; a `callsite` field is omitted when its referenced node is
-outside the selected union.
-
-The optional model format is `spider-vulnerability-model/1.0`. It contains the
-exact ordered taxonomy and one logistic classifier per class with `intercept`,
-recall-oriented `threshold`, and a finite map of feature weights. Loading fails
-when either schema or taxonomy differs. Runtime model-only findings additionally
-require class-specific local structural anchors; graph-level score alone is not
-treated as line-level evidence.
-
-The optional GNN hand-off format is
-`spider-vulnerability-localizer/1.0`. It is a parent-bound candidate document,
-not an exploitability proof. Its required fields are `parent_format`,
-`parent_sha256`, the exact eight-class `classes` list, `score_space` set to
-`probability`, and `findings`. Each finding contains `class`, `global_score`,
-`local_score`, `threshold`, `provenance`, `node_scores`, and
-`seed_node_ids`. Spider rejects a parent-hash mismatch, non-finite scores,
-unknown provenance, missing node scores, duplicate seeds, and taxonomy drift.
-Only source-anchored scored nodes become seeds; the existing typed closure and
-per-finding node budget then build the final JSON/DOT report. The accepted
-provenances are `trained_node_head`, `weak_model`, and `rule`. A localizer may
-also provide `selected_classes` as a non-empty unique list; Spider validates
-that list before a caller passes it as the bounded `selection` value. Optional
-presence-gate metadata accepts the versioned schemas
-`phase2-compact-presence-gate/1` and `/2` for backward-compatible loading.
