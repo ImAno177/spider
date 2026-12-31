@@ -109,8 +109,11 @@ byte anchors. Initial source discovery skips build output, version-control
 metadata, virtual environments, generated artifacts, and `node_modules`.
 Dependencies in skipped directories can still be included through remappings.
 Spider does not flatten imports or invent remappings; pass `--solc-remap` when
-a file imports a path that is not next to the entry source. Concatenated dumps
-with a second `pragma solidity` are compiled from the first pragma section only.
+a file imports a path that is not next to the entry source. A flattened file
+with repeated compatible pragmas compiles whole. A concatenated dump whose
+pragmas no installed compiler satisfies together fails with a list of every
+pragma; pass `--first-section` to compile only the first pragma section, and
+the dropped sections are listed in the graph's `omitted_sections`.
 
 ### DOT exports
 
@@ -190,8 +193,11 @@ fall back to per-pragma matches, the pinned minor family, and a fixed list.
 Each compiler is tried plain, then with `--optimize` (and `--via-ir` from
 0.8.13) for code-generation failures only. Source errors move to the next
 compiler, and a missing import stops at once. Cap distinct versions with
-`SPIDER_MAX_SOLC_TRIES` (default 8). A total failure reports the first
-compiler's diagnostic and the full attempt log.
+`--max-solc-tries N` (`spider` and `spider-batch`), or `SPIDER_MAX_SOLC_TRIES`
+(default 8). A total failure reports the first compiler's diagnostic and the
+full attempt log, and says when the cap stopped before other candidates were
+tried. `spider-batch --first-section` passes the option to every file and adds
+an `omitted_sections` count to manifest records that dropped sections.
 
 ## Python API
 
@@ -206,7 +212,8 @@ calls = [(nodes[edge["source"]]["name"], nodes[edge["target"]]["name"]) for edge
 `extract` accepts a file or directory and returns a NetworkX node-link
 dictionary (load it with `networkx.node_link_graph(graph, edges="links")` if you
 use NetworkX); it raises `spider.ExtractError` with the attempt log when no
-compiler succeeds.
+compiler succeeds. The keyword-only `first_section` and `max_solc_tries`
+arguments mirror `--first-section` and `--max-solc-tries`.
 
 ## Graph output
 

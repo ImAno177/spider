@@ -30,13 +30,17 @@ def main() -> None:
     parser.add_argument("--functions", type=Path, metavar="PATH.jsonl", help="Also write one CGP-Tuning/Joern-style function-level CPG sample per line")
     parser.add_argument("--solc-remap", action="append", help="Solidity import remapping; repeat when a project omits vendored dependencies")
     parser.add_argument("--solc-version", help="Require this installed solc version instead of selecting from the source pragma")
+    parser.add_argument("--first-section", action="store_true", help="Compile only the first pragma section of a source whose pragmas no installed solc satisfies together; record the rest as omitted_sections")
+    parser.add_argument("--max-solc-tries", type=int, metavar="N", help="Try at most N distinct solc versions (default: SPIDER_MAX_SOLC_TRIES or 8)")
     args = parser.parse_args()
+    if args.max_solc_tries is not None and args.max_solc_tries < 1:
+        parser.error("--max-solc-tries must be positive")
 
     destinations = [destination.resolve() for _, destination in args.export] + ([args.functions.resolve()] if args.functions else [])
     if len(destinations) != len(set(destinations)):
         parser.error("each export and --functions must use a distinct path")
     try:
-        graph = extract(args.source, args.solc_remap, solc_version=args.solc_version)
+        graph = extract(args.source, args.solc_remap, solc_version=args.solc_version, first_section=args.first_section, max_solc_tries=args.max_solc_tries)
     except ExtractError as error:
         print(error, file=sys.stderr)
         raise SystemExit(1) from error

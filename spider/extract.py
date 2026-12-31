@@ -5,8 +5,6 @@ from __future__ import annotations
 import os
 import posixpath
 import re
-import tempfile
-from contextlib import nullcontext
 from pathlib import Path
 from typing import Any
 
@@ -28,9 +26,9 @@ from slither.visitors.expression.constants_folding import ConstantFolding as _sl
 from slither.visitors.slithir import expression_to_slithir as _slither_expression
 
 from ._builder import build_graph as _build_graph
-from ._graph import DOT_REPRESENTATIONS, to_dot
+from ._graph import DOT_REPRESENTATIONS, _canonical_path, to_dot
 from .errors import classify_compile_error
-from .solc import compile_segment, installed_solc_versions, solc_candidates, solidity_sources
+from .solc import installed_solc_versions, pragma_conflict, solc_candidates, solidity_sources, split_sections
 
 __all__ = ["DOT_REPRESENTATIONS", "ExtractError", "extract", "to_dot"]
 
@@ -395,6 +393,27 @@ def _project_compilation(
     return Slither(compilation)
 
 
+def _section_compilation(path: Path, segment: str, solc: Path, solc_args: str, solc_remaps: list[str] | None) -> Slither:
+    """Compile a first-section copy under the original absolute source-unit name.
+
+    Standard JSON content keeps the source unit at its real path, so relative
+    imports, byte offsets, and graph file paths match the unmodified file.
+    """
+    remappings = []
+    for remapping in solc_remaps or []:
+        prefix, separator, target = remapping.rpartition("=")
+        if separator and not Path(target).is_absolute():
+            # Command-line remapping targets are relative to the process directory.
+            remapping = f"{prefix}={(Path.cwd() / target).as_posix()}{'/' if target.endswith('/') else ''}"
+        remappings.append(remapping)
+    standard_json = SolcStandardJson({"language": "Solidity", "sources": {path.as_posix(): {"content": segment}}, "settings": {"remappings": remappings}})
+    if "--optimize" in solc_args:
+        standard_json.to_dict()["settings"]["optimizer"] = {"enabled": True}
+    if "--via-ir" in solc_args:
+        standard_json.to_dict()["settings"]["viaIR"] = True
+    return Slither(CryticCompile(standard_json, solc=str(solc), solc_args=solc_args, solc_working_dir=path.anchor))
+
+
 def _max_tries() -> int:
     try:
         return max(1, int(os.environ.get("SPIDER_MAX_SOLC_TRIES", "8")))
@@ -409,53 +428,77 @@ def _solc_attempts(version: str) -> list[str]:
     return attempts
 
 
-def extract(path: str | Path, solc_remaps: list[str] | None = None, solc_version: str | None = None) -> dict[str, Any]:
-    """Return one CPG for a Solidity entry file or plain project directory."""
+def extract(
+    path: str | Path,
+    solc_remaps: list[str] | None = None,
+    solc_version: str | None = None,
+    *,
+    first_section: bool = False,
+    max_solc_tries: int | None = None,
+) -> dict[str, Any]:
+    """Return one CPG for a Solidity entry file or plain project directory.
+
+    A source whose pragmas no installed compiler satisfies together fails,
+    unless `first_section` compiles only its first pragma section and records
+    the rest in `graph["omitted_sections"]`. `max_solc_tries` caps distinct
+    compiler versions (default: `SPIDER_MAX_SOLC_TRIES`, else 8).
+    """
+    if max_solc_tries is not None and max_solc_tries < 1:
+        raise ValueError("max_solc_tries must be positive")
+    max_tries = max_solc_tries or _max_tries()
     path = Path(path).resolve()
     project_input = path.is_dir()
     source_files = solidity_sources(path)
     sources = {str(source): source.read_bytes() for source in source_files}
-    # Corpus files that concatenate incompatible pragma'd units compile only the first.
     truncated: dict[Path, str] = {}
+    omitted: list[dict[str, Any]] = []
     installed = installed_solc_versions()
     for source in source_files:
         text = sources[str(source)].decode("utf-8", errors="replace")
-        segment = compile_segment(text, installed)
-        if segment != text:
-            truncated[source] = segment
+        segment, dropped = split_sections(text, installed)
+        if not dropped:
+            continue
+        if not first_section:
+            raise ExtractError(pragma_conflict(source, text, installed), [])
+        truncated[source] = segment
+        file = _canonical_path(source)
+        omitted += [{"file": file, "line_start": start, "line_end": end, "pragma": pragma} for start, end, pragma in dropped]
     attempt_log: list[tuple[str, str, str]] = []
     first_error: BaseException | None = None
-    with tempfile.TemporaryDirectory() if truncated and not project_input else nullcontext() as scratch:
-        if scratch:
-            single_target = Path(scratch) / path.name
-            single_target.write_text(truncated[path], encoding="utf-8")
-            target, options = str(single_target), {}
-        elif path.drive:
-            # solc 0.8.11 on Windows drops the drive prefix from absolute source-unit
-            # names. Compile a drive-relative target from the drive root instead.
-            target, options = path.relative_to(path.anchor).as_posix(), {"solc_working_dir": path.anchor}
-        else:
-            target, options = str(path), {}
-        for selected_solc, solc in solc_candidates(path, solc_version)[: _max_tries()]:
-            for solc_args in _solc_attempts(selected_solc):
-                try:
-                    if project_input:
-                        compiled = _project_compilation(path, source_files, solc, solc_args, solc_remaps, truncated)
-                    else:
-                        compiled = Slither(target, solc_remaps=solc_remaps, solc=str(solc), solc_args=solc_args, **options)
-                    if not compiled.contracts:
-                        raise RuntimeError("No contracts were found")
-                    return _build_graph(compiled, path, sources, source_files, selected_solc, solc_args, project_input)
-                except (Exception, SystemExit) as error:
-                    first_error = first_error or error
-                    error_class = classify_compile_error(str(error))
-                    attempt_log.append((selected_solc, solc_args, error_class))
-                    if error_class == "missing_import" or error_class in _SOURCE_ERRORS:
-                        # Optimizer/IR flags only help code generation failures.
-                        break
-            if attempt_log and attempt_log[-1][2] == "missing_import":
-                break
+    if path.drive:
+        # solc 0.8.11 on Windows drops the drive prefix from absolute source-unit
+        # names. Compile a drive-relative target from the drive root instead.
+        target, options = path.relative_to(path.anchor).as_posix(), {"solc_working_dir": path.anchor}
+    else:
+        target, options = str(path), {}
+    candidates = solc_candidates(path, solc_version)
+    for selected_solc, solc in candidates[:max_tries]:
+        for solc_args in _solc_attempts(selected_solc):
+            try:
+                if project_input:
+                    compiled = _project_compilation(path, source_files, solc, solc_args, solc_remaps, truncated)
+                elif truncated:
+                    compiled = _section_compilation(path, truncated[path], solc, solc_args, solc_remaps)
+                else:
+                    compiled = Slither(target, solc_remaps=solc_remaps, solc=str(solc), solc_args=solc_args, **options)
+                if not compiled.contracts:
+                    raise RuntimeError("No contracts were found")
+                graph = _build_graph(compiled, path, sources, source_files, selected_solc, solc_args, project_input)
+                graph["graph"]["omitted_sections"] = omitted
+                return graph
+            except (Exception, SystemExit) as error:
+                first_error = first_error or error
+                error_class = classify_compile_error(str(error))
+                attempt_log.append((selected_solc, solc_args, error_class))
+                if error_class == "missing_import" or error_class in _SOURCE_ERRORS:
+                    # Optimizer/IR flags only help code generation failures.
+                    break
+        if attempt_log and attempt_log[-1][2] == "missing_import":
+            break
     # The first candidate is the most pragma-compatible compiler, so its
     # diagnostic is the real cause; later attempts mostly report mismatches.
     tried = "; ".join(f"{version}/{args}/{cls}" for version, args, cls in attempt_log)
-    raise ExtractError(f"{first_error or 'No solc candidate was attempted'}\n[spider] tried: {tried}", attempt_log) from first_error
+    message = f"{first_error or 'No solc candidate was attempted'}\n[spider] tried: {tried}"
+    if len(candidates) > max_tries and not (attempt_log and attempt_log[-1][2] == "missing_import"):
+        message += f"\n[spider] stopped after {max_tries} of {len(candidates)} candidate compilers; raise --max-solc-tries to try more"
+    raise ExtractError(message, attempt_log) from first_error

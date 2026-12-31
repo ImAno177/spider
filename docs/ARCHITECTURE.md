@@ -36,10 +36,16 @@ minor family first and the newest patch in that family; a source that uses
 newest patch of every minor family, oldest family first, before the remaining
 releases, so the capped ladder covers each family once.
 
-A flattened file repeats compatible pragmas and compiles whole. Only a file
-that concatenates units whose pragmas no installed release satisfies together,
-and whose first unit declares a contract, library, or interface, is compiled
-up to its second pragma.
+A flattened file repeats compatible pragmas and compiles whole. A file that
+concatenates units whose pragmas no installed release satisfies together, and
+whose first unit declares a contract, library, or interface, fails with
+`ExtractError` listing every pragma with its line and whether the pragmas
+conflict or only lack an installed compiler. With `first_section=True`
+(`--first-section`) Spider compiles the text before the second pragma instead
+and records each dropped section in `graph["omitted_sections"]`. The prefix is
+passed as Standard JSON content under the file's real absolute source-unit name,
+compiled from the filesystem root, so relative imports, byte offsets, and node
+paths match the original file and nothing is written next to the source.
 
 solc rejects any source whose pragma it does not satisfy, so the fallback
 ladder (per-pragma matches, the pinned minor family, then a fixed list) runs
@@ -48,8 +54,10 @@ plain, then with `--optimize`, then with `--via-ir --optimize` from 0.8.13.
 Optimizer flags only fix code generation failures, so a parser, declaration,
 constructor, or pragma error moves straight to the next compiler, and a
 `missing_import` stops the ladder. Distinct versions are capped by
-`SPIDER_MAX_SOLC_TRIES` (default 8). Total failure raises `ExtractError` with
-the most compatible compiler's diagnostic and the full attempt log.
+`max_solc_tries` (`--max-solc-tries`), else `SPIDER_MAX_SOLC_TRIES`, else 8.
+Total failure raises `ExtractError` with the most compatible compiler's
+diagnostic and the full attempt log, and says when the cap left candidate
+compilers untried.
 
 ## Slither shims
 

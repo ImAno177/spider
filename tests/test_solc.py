@@ -6,7 +6,7 @@ import pytest
 import spider.solc as solc
 from spider.errors import classify_compile_error
 from spider.extract import ExtractError, extract
-from spider.solc import compatible_versions, compile_segment, expand_candidates, pragma_expressions, pragma_from, solc_candidates, solidity_sources
+from spider.solc import compatible_versions, compile_segment, expand_candidates, pragma_conflict, pragma_expressions, pragma_from, solc_candidates, solidity_sources, split_sections
 
 extract_module = importlib.import_module("spider.extract")
 
@@ -106,3 +106,55 @@ def test_uninstalled_binaries_are_skipped(monkeypatch) -> None:
     monkeypatch.setattr(solc, "installed_versions", lambda: ["0.8.20", "0.8.99"])
     monkeypatch.setattr(solc, "artifact_path", lambda item: Path(__file__) if item == "0.8.20" else Path("/missing"))
     assert solc.installed_solc_versions() == [(0, 8, 20)]
+
+
+def test_conflicting_sections_are_reported() -> None:
+    versions = [(0, 4, 25), (0, 5, 17)]
+    source = "pragma solidity 0.4.25;\ncontract A {}\n\npragma solidity ^0.5.0;\ncontract B {}\npragma solidity ^0.5.0;\ncontract C {}\n"
+    segment, omitted = split_sections(source, versions)
+    assert segment == source[: source.index("pragma solidity ^0.5.0")]
+    assert omitted == [(4, 5, "^0.5.0"), (6, 7, "^0.5.0")]
+    message = pragma_conflict("A.sol", source, versions)
+    assert "(the pragmas conflict)" in message
+    assert "\n  line 1: pragma solidity 0.4.25;\n  line 4: pragma solidity ^0.5.0;\n  line 6: pragma solidity ^0.5.0;" in message
+    assert "lines 1-3" in message and classify_compile_error(message) == "pragma_mismatch"
+    missing = "pragma solidity ^0.8.30;\ncontract A {}\npragma solidity ^0.8.30;\ncontract B {}\n"
+    assert split_sections(missing, versions)[1] == [(3, 4, "^0.8.30")]
+    assert "is not installed" in pragma_conflict("B.sol", missing, versions)
+    assert split_sections(source.replace("^0.5.0", "0.4.25"), versions) == (source.replace("^0.5.0", "0.4.25"), [])
+
+
+def _parser_failures(monkeypatch, count: int) -> list[str]:
+    calls: list[str] = []
+
+    def failing_slither(*args, **kwargs):
+        calls.append(kwargs["solc"])
+        raise RuntimeError("ParserError: Expected ';' but got 'Identifier'")
+
+    candidates = [(f"0.8.{patch}", Path(f"/solc-0.8.{patch}")) for patch in range(count)]
+    monkeypatch.setattr(extract_module, "solc_candidates", lambda path, version=None: candidates)
+    monkeypatch.setattr(extract_module, "Slither", failing_slither)
+    return calls
+
+
+def test_retry_cap_is_configurable_and_reported(tmp_path: Path, monkeypatch) -> None:
+    source = tmp_path / "Broken.sol"
+    source.write_text("contract C { this is invalid }\n", encoding="utf-8")
+    calls = _parser_failures(monkeypatch, 12)
+    with pytest.raises(ExtractError, match=r"\[spider\] stopped after 8 of 12 candidate compilers; raise --max-solc-tries to try more$"):
+        extract(source)
+    assert len(calls) == 8
+    calls.clear()
+    with pytest.raises(ExtractError, match="stopped after 3 of 12 candidate"):
+        extract(source, max_solc_tries=3)
+    assert len(calls) == 3
+    calls.clear()
+    monkeypatch.setenv("SPIDER_MAX_SOLC_TRIES", "2")
+    with pytest.raises(ExtractError, match="stopped after 2 of 12 candidate"):
+        extract(source)
+    calls.clear()
+    with pytest.raises(ExtractError) as raised:
+        extract(source, max_solc_tries=12)
+    assert len(calls) == 12 and "stopped after" not in str(raised.value)
+    with pytest.raises(ValueError, match="positive"):
+        extract(source, max_solc_tries=0)

@@ -46,6 +46,7 @@ allowed.
 | `has_inline_assembly` | Whether a contract-level node reports inline assembly. |
 | `unsupported_semantics` | Explicit list of encountered semantics that are not expanded. |
 | `learnable_attribute_keys` | Finite feature fields approved by the attribute schema. |
+| `omitted_sections` | Source text not compiled, always a list: empty unless `first_section` dropped later pragma sections of a source whose pragmas no installed compiler satisfies together. Each entry is `{"file", "line_start", "line_end", "pragma"}` with the canonical file path, the 1-based inclusive line range from the section's `pragma solidity` to the line before the next one (or the end of the file), and the section's pragma expression. |
 
 Consumers should derive a corpus vocabulary from the union of `node_types` and
 `edge_types` across its graphs.

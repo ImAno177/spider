@@ -6,13 +6,14 @@ from functools import lru_cache
 from pathlib import Path
 from types import SimpleNamespace
 
+import pytest
 from slither.core.expressions.literal import Literal
 from slither.core.solidity_types import ArrayType, ElementaryType
 
 from spider import extract
 from spider._builder import _operation_anchor
 from spider._graph import GRAPH_FORMAT, _canonicalize_graph, _source_manifest
-from spider.extract import _recover_import_alias, _solidity_import_aliases, to_dot
+from spider.extract import ExtractError, _recover_import_alias, _solidity_import_aliases, to_dot
 from spider.functions import function_samples, type_index
 
 FIXTURES = Path(__file__).parent / "fixtures"
@@ -30,6 +31,7 @@ def checked(graph: dict) -> dict:
     assert meta["node_types"] == sorted({node["label"] for node in nodes})
     assert meta["edge_types"] == sorted({edge["label"] for edge in links})
     assert not any(" object at 0x" in node["name"] for node in nodes)
+    assert isinstance(meta["omitted_sections"], list)
     for node in nodes:
         if node["file"] is None:
             assert node["file_id"] is None
@@ -160,6 +162,31 @@ def test_remapped_project() -> None:
 def test_windows_path() -> None:
     windows_path = cpg("WindowsPath.sol")
     assert windows_path["graph"]["solc_version"] == "0.8.11"
+
+
+
+def _contract_names(graph: dict) -> set[str]:
+    return {node["name"] for node in graph["nodes"] if node["label"] == "CONTRACT"}
+
+
+def test_repeated_compatible_pragmas_compile_whole() -> None:
+    graph = cpg("sections", "Flattened.sol")
+    assert _contract_names(graph) == {"Safe", "Later"}
+    assert graph["graph"]["omitted_sections"] == []
+
+
+def test_conflicting_pragmas_fail_unless_first_section() -> None:
+    main = FIXTURES / "sections" / "Main.sol"
+    with pytest.raises(ExtractError, match=r"\(the pragmas conflict\):\n  line 1: pragma solidity 0\.4\.25;\n  line 4: pragma solidity \^0\.5\.0;") as raised:
+        extract(main)
+    assert raised.value.attempts == []
+    graph = checked(extract(main, first_section=True))
+    # The first section still resolves its relative import from the original directory.
+    assert _contract_names(graph) == {"Helper", "Main"}
+    assert [entry["path"] for entry in graph["graph"]["source_files"]] == [main.with_name("Helper.sol").as_posix(), main.as_posix()]
+    assert graph["graph"]["omitted_sections"] == [{"file": main.as_posix(), "line_start": 4, "line_end": 7, "pragma": "^0.5.0"}]
+    main_node = next(node for node in graph["nodes"] if node["label"] == "CONTRACT" and node["name"] == "Main")
+    assert main_node["file"] == main.as_posix() and main_node["line_start"] == 3
 
 
 def test_delegate() -> None:

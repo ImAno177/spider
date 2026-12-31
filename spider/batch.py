@@ -26,7 +26,7 @@ def _extract_one(task: dict[str, Any]) -> tuple[dict[str, Any], dict[str, Any] |
 
     destination = Path(task["destination"])
     try:
-        graph = extract(task["source"], task["solc_remap"], solc_version=task["solc_version"])
+        graph = extract(task["source"], task["solc_remap"], solc_version=task["solc_version"], first_section=task["first_section"], max_solc_tries=task["max_solc_tries"])
     except Exception as error:
         text = f"{type(error).__name__}: {error}"
         return {"status": "error", "selected_solc": None, "error": text, "error_class": classify_compile_error(text.split("\n[spider] tried:", 1)[0])}, None
@@ -37,6 +37,8 @@ def _extract_one(task: dict[str, Any]) -> tuple[dict[str, Any], dict[str, Any] |
         destination.with_suffix(".functions.jsonl").write_text("".join(json.dumps(sample) + "\n" for sample in samples), encoding="utf-8")
     meta = graph["graph"]
     fields = {"status": "ok", "selected_solc": meta["solc_version"], "solc_args": meta["solc_args"], "nodes": len(graph["nodes"]), "edges": len(graph["links"])}
+    if meta["omitted_sections"]:
+        fields["omitted_sections"] = len(meta["omitted_sections"])
     return fields, {key: meta[key] for key in ("node_types", "edge_types", *_TOOL_KEYS)}
 
 
@@ -156,10 +158,14 @@ def main() -> None:
     parser.add_argument("--solc-remap", action="append", help="Solidity import remapping; repeat for multiple remappings")
     parser.add_argument("--timeout", type=float, help="Optional per-file extraction timeout in seconds")
     parser.add_argument("--functions", action="store_true", help="Also write functions.jsonl (one function-level CPG sample per line) and type vocabularies")
+    parser.add_argument("--first-section", action="store_true", help="Compile only the first pragma section of a source whose pragmas no installed solc satisfies together; record the rest as omitted_sections")
+    parser.add_argument("--max-solc-tries", type=int, metavar="N", help="Try at most N distinct solc versions (default: SPIDER_MAX_SOLC_TRIES or 8)")
     parser.add_argument("--workers", type=int, default=os.cpu_count() or 1, help="Parallel worker processes (default: CPU count)")
     args = parser.parse_args()
     if args.workers < 1:
         parser.error("--workers must be positive")
+    if args.max_solc_tries is not None and args.max_solc_tries < 1:
+        parser.error("--max-solc-tries must be positive")
     dataset = args.dataset.resolve()
     output = args.output.resolve()
     if output.exists() and any(output.iterdir()):
@@ -175,6 +181,8 @@ def main() -> None:
             "solc_version": args.solc_version,
             "solc_remap": args.solc_remap,
             "functions": args.functions,
+            "first_section": args.first_section,
+            "max_solc_tries": args.max_solc_tries,
         }
         for source in files
     ]

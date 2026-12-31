@@ -58,3 +58,21 @@ def test_batch_manifest(tmp_path: Path) -> None:
     timed = tmp_path / "timed"
     _run("spider.batch", str(corpus), str(timed), "--timeout", "0.001")
     assert all(json.loads(line)["error_class"] == "timeout" for line in (timed / "manifest.jsonl").read_text(encoding="utf-8").splitlines())
+
+
+def test_cli_compiler_selection_options(tmp_path: Path) -> None:
+    main = FIXTURES / "sections" / "Main.sol"
+    refused = _run("spider", str(main), str(tmp_path / "main.json"), check=False)
+    assert refused.returncode == 1 and "line 4: pragma solidity ^0.5.0;" in refused.stderr and "--first-section" in refused.stderr
+    _run("spider", str(main), str(tmp_path / "main.json"), "--first-section", "--max-solc-tries", "1")
+    assert json.loads((tmp_path / "main.json").read_text(encoding="utf-8"))["graph"]["omitted_sections"][0]["line_start"] == 4
+    invalid = _run("spider", str(main), str(tmp_path / "x.json"), "--max-solc-tries", "0", check=False)
+    assert invalid.returncode == 2 and "--max-solc-tries must be positive" in invalid.stderr
+
+    for flags, expected in (([], {"Main.sol": ("error", None)}), (["--first-section"], {"Main.sol": ("ok", 1)})):
+        review = tmp_path / ("review" + "".join(flags))
+        _run("spider.batch", str(main.parent), str(review), "--workers", "1", "--max-solc-tries", "2", *flags)
+        records = {record["source"]: record for record in map(json.loads, (review / "manifest.jsonl").read_text(encoding="utf-8").splitlines())}
+        assert {source: (record["status"], record.get("omitted_sections")) for source, record in records.items()} == {"Flattened.sol": ("ok", None), "Helper.sol": ("ok", None), **expected}
+        if not flags:
+            assert records["Main.sol"]["error_class"] == "pragma_mismatch"

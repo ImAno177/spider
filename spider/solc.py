@@ -42,20 +42,51 @@ def pragma_from(path: str | Path) -> str:
     return expressions[0] if expressions else ""
 
 
-def compile_segment(source: str, versions: list[Version]) -> str:
-    """Return the text to compile: the whole source unless it concatenates incompatible units.
+def _line(source: str, offset: int) -> int:
+    return source.count("\n", 0, offset) + 1
+
+
+def split_sections(source: str, versions: list[Version]) -> tuple[str, list[tuple[int, int, str]]]:
+    """Return the text to compile and the `(line_start, line_end, pragma)` sections it drops.
 
     Flattened contracts repeat compatible pragmas and must compile whole. Some
     corpora instead concatenate files whose pragmas no single release satisfies;
-    then keep the first unit, provided it declares something.
+    then only the first unit can compile, provided it declares something.
     """
     code = blank_non_code(source)
     matches = list(PRAGMA_RE.finditer(code))
     if len(matches) <= 1 or not DECLARATION_RE.search(code, 0, matches[1].start()):
-        return source
+        return source, []
     if compatible_versions([match.group(1).strip() for match in matches], versions):
-        return source
-    return source[: matches[1].start()]
+        return source, []
+    bounds = [match.start() for match in matches[1:]] + [len(source)]
+    omitted = [(_line(source, start), _line(source, end - 1), match.group(1).strip()) for match, start, end in zip(matches[1:], bounds, bounds[1:])]
+    return source[: matches[1].start()], omitted
+
+
+def compile_segment(source: str, versions: list[Version]) -> str:
+    """Return the text to compile: the whole source unless it concatenates incompatible units."""
+    return split_sections(source, versions)[0]
+
+
+# Every release a pragma could name, so a conflict is told apart from a missing compiler.
+_KNOWN_RELEASES: list[Version] = [(0, minor, patch) for minor in range(10) for patch in range(100)]
+
+
+def pragma_conflict(path: str | Path, source: str, versions: list[Version]) -> str:
+    """Describe why the pragmas of a multi-unit source admit no installed compiler."""
+    code = blank_non_code(source)
+    matches = list(PRAGMA_RE.finditer(code))
+    expressions = [match.group(1).strip() for match in matches]
+    if any(not compatible_versions([expression], _KNOWN_RELEASES) for expression in expressions):
+        reason = "unrecognized pragma"
+    elif compatible_versions(expressions, _KNOWN_RELEASES):
+        reason = "a release satisfying all of them is not installed"
+    else:
+        reason = "the pragmas conflict"
+    listed = "".join(f"\n  line {_line(source, match.start())}: pragma solidity {expression};" for match, expression in zip(matches, expressions))
+    end = _line(source, matches[1].start() - 1)
+    return f"No installed solc satisfies every pragma in {path} ({reason}):{listed}\n[spider] pass --first-section to compile only lines 1-{end} and record the rest as omitted"
 
 
 def solidity_sources(path: str | Path) -> list[Path]:
