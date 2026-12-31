@@ -22,6 +22,9 @@ jobs:
         run: solc-select install 0.4.9 0.4.25 0.6.12 0.8.11 0.8.20
       - name: Test
         run: python -m pytest -q --durations=10
+      - name: Test budget
+        run: |
+          python -c "from pathlib import Path; n = lambda g: sum(len(p.read_text().splitlines()) for p in Path().glob(g)); t, m = n('tests/*.py'), n('spider/*.py'); print(f'tests {t} / spider {m} lines'); assert 10 * t <= m, 'tests exceed 10% of spider/'"
       - name: Lint
         run: python -m ruff check .
       - name: Compile

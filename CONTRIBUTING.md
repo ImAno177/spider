@@ -25,6 +25,7 @@ Run all local gates:
 python -m pytest -q
 python -m ruff check .
 python -m compileall -q spider tests
+python -c "from pathlib import Path; n = lambda g: sum(len(p.read_text().splitlines()) for p in Path().glob(g)); t, m = n('tests/*.py'), n('spider/*.py'); print(f'tests {t} / spider {m} lines'); assert 10 * t <= m, 'tests exceed 10% of spider/'"
 python -m pip wheel . --no-deps --wheel-dir out/wheels
 ```
 
@@ -33,7 +34,9 @@ cross-contract behavior, also run `spider-batch` on a representative corpus.
 
 ## Change guidelines
 
-- Add the smallest fixture that reproduces a semantic bug.
+- Add the smallest fixture that reproduces a semantic bug, preferably as an
+  `EXPECTED` entry in `tests/test_cpg.py`. Test code stays within 10% of
+  `spider/` lines.
 - Keep source-resolved facts separate from heuristics. Never encode a guessed
   callback, proxy implementation, or runtime target as a fact.
 - Preserve source spans and deterministic ordering.

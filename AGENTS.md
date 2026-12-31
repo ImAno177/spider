@@ -27,6 +27,7 @@ are updated.
 python -m pytest -q
 python -m ruff check .
 python -m compileall -q spider tests
+python -c "from pathlib import Path; n = lambda g: sum(len(p.read_text().splitlines()) for p in Path().glob(g)); t, m = n('tests/*.py'), n('spider/*.py'); print(f'tests {t} / spider {m} lines'); assert 10 * t <= m, 'tests exceed 10% of spider/'"
 python -m pip wheel . --no-deps --wheel-dir out/wheels
 ```
 
@@ -64,7 +65,10 @@ handling, graph semantics, imports, or interprocedural behavior.
 
 ## Test rules
 
-- Add the smallest fixture that reproduces a semantic bug.
+- Keep `tests/*.py` at or below 10% of the lines in `spider/*.py`; CI enforces
+  it. Every test runs in CI; delete any test or script CI does not run.
+- Add the smallest fixture that reproduces a semantic bug, and prefer an entry
+  in `EXPECTED` in `tests/test_cpg.py` over a new test function.
 - Assert graph content directly; every extracted fixture passes `checked()` in
   `tests/test_cpg.py`.
 - Prove performance changes with byte-identical graphs before and after.
