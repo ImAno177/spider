@@ -24,7 +24,7 @@ Solidity source file or project directory
 | `spider/_graph.py` | Store graph elements, attach source metadata, canonicalize output, and render DOT views. |
 | `spider/functions.py` | Split a CPG into function-level samples in the CGP-Tuning/Joern node-link layout. |
 | `spider/__main__.py` | Extract one input, write JSON, and process repeated DOT exports. |
-| `spider/batch.py` | Run corpus extractions on reusable, killable worker processes and write JSONL provenance and aggregate results. |
+| `spider/batch.py` | Run corpus extractions on reusable, killable worker processes, append and resume JSONL provenance, write aggregate results, and run time-limited `extract` calls. |
 
 ## Compiler selection
 

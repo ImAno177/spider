@@ -464,6 +464,7 @@ def extract(
     first_section: bool = False,
     max_solc_tries: int | None = None,
     auto_install_solc: bool = False,
+    timeout: float | None = None,
 ) -> dict[str, Any]:
     """Return one CPG for a Solidity entry file or plain project directory.
 
@@ -472,11 +473,20 @@ def extract(
     the rest in `graph["omitted_sections"]`. `max_solc_tries` caps distinct
     compiler versions (default: `SPIDER_MAX_SOLC_TRIES`, else 8). `auto_install_solc`
     installs, through solc-select, the newest release that satisfies the pragmas
-    (or the requested `solc_version`) when none is installed.
+    (or the requested `solc_version`) when none is installed. With `timeout`
+    (seconds), extraction runs in a child process that is killed, together with
+    its `solc`, when the limit expires; `ExtractError` is raised.
     """
     if max_solc_tries is not None and max_solc_tries < 1:
         raise ValueError("max_solc_tries must be positive")
     max_tries = max_solc_tries or _max_tries()
+    if timeout is not None:
+        if timeout <= 0:
+            raise ValueError("timeout must be positive")
+        from .batch import extract_with_timeout
+
+        options = {"solc_version": solc_version, "first_section": first_section, "max_solc_tries": max_solc_tries, "auto_install_solc": auto_install_solc}
+        return extract_with_timeout(path, solc_remaps, options, timeout)
     path = Path(path).resolve()
     project_input = path.is_dir()
     source_files = solidity_sources(path)

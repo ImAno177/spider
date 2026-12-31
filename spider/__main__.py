@@ -33,9 +33,12 @@ def main() -> None:
     parser.add_argument("--first-section", action="store_true", help="Compile only the first pragma section of a source whose pragmas no installed solc satisfies together; record the rest as omitted_sections")
     parser.add_argument("--max-solc-tries", type=int, metavar="N", help="Try at most N distinct solc versions (default: SPIDER_MAX_SOLC_TRIES or 8)")
     parser.add_argument("--auto-install-solc", action="store_true", help="Install the newest solc release satisfying the pragmas through solc-select when none is installed")
+    parser.add_argument("--timeout", type=float, metavar="SECONDS", help="Stop extraction (and its solc) after SECONDS; default: no limit")
     args = parser.parse_args()
     if args.max_solc_tries is not None and args.max_solc_tries < 1:
         parser.error("--max-solc-tries must be positive")
+    if args.timeout is not None and args.timeout <= 0:
+        parser.error("--timeout must be positive")
 
     destinations = [destination.resolve() for _, destination in args.export] + ([args.functions.resolve()] if args.functions else [])
     if len(destinations) != len(set(destinations)):
@@ -48,6 +51,7 @@ def main() -> None:
             first_section=args.first_section,
             max_solc_tries=args.max_solc_tries,
             auto_install_solc=args.auto_install_solc,
+            timeout=args.timeout,
         )
     except ExtractError as error:
         print(error, file=sys.stderr)

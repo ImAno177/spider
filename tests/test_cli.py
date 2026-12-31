@@ -4,6 +4,8 @@ import subprocess
 import sys
 from pathlib import Path
 
+import pytest
+
 from spider import __version__
 
 FIXTURES = Path(__file__).parent / "fixtures"
@@ -90,3 +92,66 @@ def test_batch_preflight_and_flags(tmp_path: Path) -> None:
     assert "output is required" in _run("spider.batch", str(corpus), check=False).stderr
     for module in ("spider", "spider.batch"):
         assert "--auto-install-solc" in _run(module, "--help").stdout
+
+
+def _without_seconds(path: Path) -> list[dict]:
+    return [{key: value for key, value in json.loads(line).items() if key != "seconds"} for line in path.read_text(encoding="utf-8").splitlines()]
+
+
+def _snapshot(root: Path) -> dict[str, bytes]:
+    return {path.relative_to(root).as_posix(): path.read_bytes() for path in sorted(root.rglob("*")) if path.is_file() and path.name != "manifest.jsonl"}
+
+
+def test_batch_resume_matches_fresh_run(tmp_path: Path) -> None:
+    corpus = tmp_path / "corpus"
+    corpus.mkdir()
+    for name in ("Bank.sol", "Control.sol", "TupleCall.sol", "ValueCall.sol"):
+        shutil.copy(FIXTURES / name, corpus / name)
+    (corpus / "Bad.sol").write_text("pragma solidity 0.4.25; contract C {", encoding="utf-8")
+    fresh, resumed = tmp_path / "fresh", tmp_path / "resumed"
+    _run("spider.batch", str(corpus), str(fresh), "--workers", "2", "--functions")
+    records = _without_seconds(fresh / "manifest.jsonl")
+    assert all(len(record["source_sha256"]) == 64 and len(record["settings_sha256"]) == 64 for record in records)
+    summary = json.loads((fresh / "summary.json").read_text(encoding="utf-8"))
+    assert summary["settings"]["timeout"] == 300 and summary["settings"]["functions"] is True
+
+    rejected = _run("spider.batch", str(corpus), str(fresh), check=False)
+    assert rejected.returncode == 2 and "output directory is not empty" in rejected.stderr
+
+    # Simulate an interrupted run: lost manifest lines, a truncated last line, a missing graph, no end products.
+    shutil.copytree(fresh, resumed)
+    lines = (resumed / "manifest.jsonl").read_text(encoding="utf-8").splitlines(keepends=True)
+    (resumed / "manifest.jsonl").write_text("".join(lines[::2]) + lines[1][:20], encoding="utf-8")
+    (resumed / "graphs" / "Control.json").unlink()
+    for name in ("summary.json", "functions.jsonl", "node_type_to_index.json", "edge_type_to_index.json"):
+        (resumed / name).unlink()
+    result = _run("spider.batch", str(corpus), str(resumed), "--workers", "2", "--functions", "--resume")
+    assert result.stdout.startswith("resume: reusing 2 of 5 files")  # Bad.sol (error) and ValueCall.sol
+    assert _snapshot(resumed) == _snapshot(fresh)
+    assert _without_seconds(resumed / "manifest.jsonl") == records
+
+    # A changed source or changed settings is re-extracted; --retry-errors re-runs error records.
+    (corpus / "Bank.sol").write_bytes((corpus / "Bank.sol").read_bytes() + b"\n")
+    assert _run("spider.batch", str(corpus), str(resumed), "--functions", "--resume").stdout.startswith("resume: reusing 4 of 5")
+    assert _run("spider.batch", str(corpus), str(resumed), "--functions", "--resume", "--retry-errors").stdout.startswith("resume: reusing 4 of 5")
+    assert _run("spider.batch", str(corpus), str(resumed), "--functions", "--resume", "--timeout", "0").stdout.startswith("resume: reusing 0 of 5")
+    assert json.loads((resumed / "summary.json").read_text(encoding="utf-8"))["settings"]["timeout"] is None
+
+
+def test_api_and_cli_timeout(tmp_path: Path) -> None:
+    from spider import ExtractError, extract
+
+    source = FIXTURES / "Bank.sol"
+    assert json.dumps(extract(source, solc_version="0.4.25", timeout=120)) == json.dumps(extract(source, solc_version="0.4.25"))
+    with pytest.raises(ExtractError, match=r"^TimeoutExpired: extraction exceeded 0.001 seconds$"):
+        extract(source, timeout=0.001)
+    broken = tmp_path / "Broken.sol"
+    broken.write_text("pragma solidity 0.4.25;\ncontract C {", encoding="utf-8")
+    with pytest.raises(ExtractError) as failure:
+        extract(broken, timeout=120)
+    assert failure.value.attempts and failure.value.attempts[0][2] == "parser"
+
+    result = _run("spider", str(source), str(tmp_path / "out.json"), "--timeout", "0.001", check=False)
+    assert result.returncode == 1 and "TimeoutExpired" in result.stderr and not (tmp_path / "out.json").exists()
+    _run("spider", str(source), str(tmp_path / "out.json"), "--timeout", "120")
+    assert (tmp_path / "out.json").exists()

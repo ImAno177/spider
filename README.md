@@ -171,18 +171,33 @@ the full graph for interprocedural context.
 ### Batch extraction
 
 `spider-batch` runs `--workers` worker processes that each import Slither once
-and extract files one at a time. A file that exceeds `--timeout` or crashes its
-worker has that worker's process group (its `solc` included) killed and a fresh
-worker started, so one bad input never stops the corpus run. Workers are also
-recycled every 100 files. The output directory must be empty.
+and extract files one at a time. A file that exceeds `--timeout` (default 300
+seconds; `--timeout 0` disables the limit) or crashes its worker has that
+worker's process group (its `solc` included) killed and a fresh worker started,
+so one bad input never stops the corpus run. Workers are also recycled every
+100 files.
 
 ```bash
 spider-batch dataset/ out/corpus --timeout 30 --workers 8
+spider-batch dataset/ out/corpus --timeout 30 --workers 8 --resume
 ```
 
 Results are written to `graphs/`, `manifest.jsonl`, and `summary.json`.
-`--workers` defaults to the CPU count; manifest order is always sorted by
-source path. Failed inputs remain explicit manifest records with an
+Each manifest record is appended as its file finishes; when the run completes,
+`manifest.jsonl` is rewritten sorted by source path, and `summary.json` (plus
+`functions.jsonl` and the vocabularies with `--functions`) is written.
+`--workers` defaults to the CPU count. Every record carries `source_sha256`
+(the input bytes) and `settings_sha256`, the SHA-256 of the `settings` object
+in `summary.json` (compiler options, `functions`, `timeout`, and tool versions).
+
+The output directory must be empty unless `--resume` is given. A resumed run
+reuses a previous record, graph, or error only when the input hash and settings
+fingerprint match and, for successful records, the graph (and function samples
+with `--functions`) still exists; everything else is extracted again, so the
+final outputs equal those of a fresh run apart from `seconds`. `--retry-errors`
+also re-extracts files whose previous record was an error.
+
+Failed inputs remain explicit manifest records with an
 `error_class` (`parser`, `undeclared`, `pragma_mismatch`, `impossible_pragma`,
 `missing_import`, `constructor_lparen`, `timeout`, `crash`, or `other`), and
 `summary.json` counts them.
@@ -233,7 +248,9 @@ calls = [(nodes[edge["source"]]["name"], nodes[edge["target"]]["name"]) for edge
 dictionary (load it with `networkx.node_link_graph(graph, edges="links")` if you
 use NetworkX); it raises `spider.ExtractError` with the attempt log when no
 compiler succeeds. The keyword-only `first_section` and `max_solc_tries`
-arguments mirror `--first-section` and `--max-solc-tries`.
+arguments mirror `--first-section` and `--max-solc-tries`. compiler succeeds. Pass `timeout=SECONDS` (or `spider --timeout SECONDS`) to run
+the extraction in a child process that is killed, with its `solc`, when the limit
+expires; it then raises `ExtractError("TimeoutExpired: extraction exceeded N seconds")`.
 
 ## Graph output
 
