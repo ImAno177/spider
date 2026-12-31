@@ -118,6 +118,29 @@ pragmas no installed compiler satisfies together fails with a list of every
 pragma; pass `--first-section` to compile only the first pragma section, and
 the dropped sections are listed in the graph's `omitted_sections`.
 
+`--auto-remap` (`extract(..., auto_remap=True)`, also on `spider-batch`) opts
+into local remapping discovery within a bounded project scope: the input
+directory (or the entry file's directory) and its ancestors up to the nearest
+directory that holds `remappings.txt`, `foundry.toml`, `.git`, `lib/`, or
+`node_modules/`. The walk never reaches the filesystem root or the home
+directory; with no marker the scope is the input directory alone. Spider then:
+
+1. reads `remappings.txt` and `[profile.default] remappings` from `foundry.toml`
+   in that scope, with targets relative to the file that declares them;
+2. searches each still-unresolved non-relative import in `node_modules/`,
+   `lib/`, `lib/<name>/src/`, `contracts/`, and the directory itself, for every
+   directory in scope, and remaps the package prefix (`name/` or `@scope/pkg/`)
+   only when exactly one file matches. Several matches, or one prefix that
+   would need two targets, fail with a `missing_import` error that lists them.
+
+`--solc-remap` values always win: a discovered remapping under an explicit
+prefix is dropped. Every graph records the remappings it compiled with in
+`graph.solc_remappings`.
+
+```bash
+spider downloads/0xabc/Main.sol out/main.json --auto-remap
+```
+
 ### DOT exports
 
 Repeat `--export MODE=PATH` to write several views without recompiling:

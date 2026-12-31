@@ -31,6 +31,7 @@ from slither.visitors.slithir import expression_to_slithir as _slither_expressio
 from ._builder import build_graph as _build_graph
 from ._graph import DOT_REPRESENTATIONS, _canonical_path, to_dot
 from .errors import classify_compile_error
+from .remap import solc_remappings
 from .solc import SolcUnavailable, installed_solc_versions, pragma_conflict, solc_candidates, solidity_sources, split_sections
 
 __all__ = ["DOT_REPRESENTATIONS", "ExtractError", "extract", "to_dot"]
@@ -464,6 +465,7 @@ def extract(
     first_section: bool = False,
     max_solc_tries: int | None = None,
     auto_install_solc: bool = False,
+    auto_remap: bool = False,
     timeout: float | None = None,
 ) -> dict[str, Any]:
     """Return one CPG for a Solidity entry file or plain project directory.
@@ -475,7 +477,9 @@ def extract(
     installs, through solc-select, the newest release that satisfies the pragmas
     (or the requested `solc_version`) when none is installed. With `timeout`
     (seconds), extraction runs in a child process that is killed, together with
-    its `solc`, when the limit expires; `ExtractError` is raised.
+    its `solc`, when the limit expires; `ExtractError` is raised. `auto_remap`
+    adds remappings from project remapping files and from unambiguous local
+    matches for unresolved imports; explicit `solc_remaps` win.
     """
     if max_solc_tries is not None and max_solc_tries < 1:
         raise ValueError("max_solc_tries must be positive")
@@ -485,7 +489,7 @@ def extract(
             raise ValueError("timeout must be positive")
         from .batch import extract_with_timeout
 
-        options = {"solc_version": solc_version, "first_section": first_section, "max_solc_tries": max_solc_tries, "auto_install_solc": auto_install_solc}
+        options = {"solc_version": solc_version, "first_section": first_section, "max_solc_tries": max_solc_tries, "auto_install_solc": auto_install_solc, "auto_remap": auto_remap}
         return extract_with_timeout(path, solc_remaps, options, timeout)
     path = Path(path).resolve()
     project_input = path.is_dir()
@@ -509,6 +513,11 @@ def extract(
         truncated[source] = segment
         file = _canonical_path(source)
         omitted += [{"file": file, "line_start": start, "line_end": end, "pragma": pragma} for start, end, pragma in dropped]
+    compiled_text = {source: truncated[source] if source in truncated else sources[str(source)].decode("utf-8", errors="replace") for source in source_files}
+    try:
+        solc_remaps, remap_metadata = solc_remappings(path, project_input, compiled_text, solc_remaps, auto_remap)
+    except ValueError as error:  # AmbiguousImportError or an unreadable foundry.toml
+        raise ExtractError(f"{error}\n[spider] tried: ", []) from error
     attempt_log: list[tuple[str, str, str]] = []
     first_error: BaseException | None = None
     if path.drive:
@@ -530,6 +539,7 @@ def extract(
                     raise RuntimeError("No contracts were found")
                 graph = _build_graph(compiled, path, sources, source_files, selected_solc, solc_args, project_input)
                 graph["graph"]["omitted_sections"] = omitted
+                graph["graph"]["solc_remappings"] = remap_metadata
                 return graph
             except (Exception, SystemExit) as error:
                 first_error = first_error or error

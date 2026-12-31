@@ -30,6 +30,7 @@ def checked(graph: dict) -> dict:
     assert all(edge["callsite"] in ids for edge in links if "callsite" in edge)
     assert meta["node_types"] == sorted({node["label"] for node in nodes})
     assert meta["edge_types"] == sorted({edge["label"] for edge in links})
+    assert all(set(entry) == {"remapping", "origin"} for entry in meta["solc_remappings"])
     assert not any(" object at 0x" in node["name"] for node in nodes)
     assert isinstance(meta["omitted_sections"], list)
     for node in nodes:
@@ -156,6 +157,9 @@ def test_remapped_project() -> None:
     remapped_graph = cpg("remapped_project", "@dep/=node_modules/@dep/")
     assert len(remapped_graph["graph"]["input_sources"]) == 1
     assert len(remapped_graph["graph"]["source_files"]) == 2
+    target = (FIXTURES / "remapped_project" / "node_modules" / "@dep").resolve().as_posix()
+    assert remapped_graph["graph"]["solc_remappings"] == [{"remapping": f"@dep/={target}/", "origin": "cli"}]
+    assert cpg("Bank.sol")["graph"]["solc_remappings"] == []
     assert {node["name"] for node in remapped_graph["nodes"] if node["label"] in {"CONTRACT", "LIBRARY"}} == {"App", "Math"}
 
 

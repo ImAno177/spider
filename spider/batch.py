@@ -38,6 +38,7 @@ def _extract_one(task: dict[str, Any]) -> tuple[dict[str, Any], dict[str, Any] |
             first_section=task["first_section"],
             max_solc_tries=task["max_solc_tries"],
             auto_install_solc=task["auto_install_solc"],
+            auto_remap=task["auto_remap"],
         )
     except Exception as error:
         text = f"{type(error).__name__}: {error}"
@@ -264,6 +265,7 @@ def main() -> None:
     parser.add_argument("output", type=Path, nargs="?", help="Output directory for graphs, manifest.jsonl, and summary.json; must be empty unless --resume (omit with --preflight)")
     parser.add_argument("--solc-version", help="Require one installed solc version for every source; default selects from each pragma")
     parser.add_argument("--solc-remap", action="append", help="Solidity import remapping; repeat for multiple remappings")
+    parser.add_argument("--auto-remap", action="store_true", help="Discover project remappings and unambiguous local dependencies for each source")
     parser.add_argument("--timeout", type=float, default=_DEFAULT_TIMEOUT, help=f"Per-file extraction timeout in seconds (default: {_DEFAULT_TIMEOUT:g}; 0 disables it)")
     parser.add_argument("--functions", action="store_true", help="Also write functions.jsonl (one function-level CPG sample per line) and type vocabularies")
     parser.add_argument("--first-section", action="store_true", help="Compile only the first pragma section of a source whose pragmas no installed solc satisfies together; record the rest as omitted_sections")
@@ -307,6 +309,7 @@ def main() -> None:
     common = {
         "solc_version": args.solc_version,
         "solc_remap": args.solc_remap,
+        "auto_remap": args.auto_remap,
         "functions": args.functions,
         "first_section": args.first_section,
         "max_solc_tries": args.max_solc_tries,

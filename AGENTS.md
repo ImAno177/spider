@@ -9,6 +9,7 @@ These instructions apply to the entire Spider repository.
 | `spider/extract.py` | Public extraction API, Slither shims, retry ladder, and project compilation. |
 | `spider/_builder.py` | Build CPG semantics from a compiled Slither unit. |
 | `spider/_graph.py` | Graph primitives, format identifier, metadata, canonicalization, and DOT rendering. |
+| `spider/remap.py` | Record explicit remappings and discover opt-in local ones. |
 | `spider/solc.py` | Scan pragmas and order compatible installed Solidity compilers. |
 | `spider/errors.py` | Classify compiler failures. |
 | `spider/functions.py` | Function-level samples in the CGP-Tuning/Joern node-link layout. |

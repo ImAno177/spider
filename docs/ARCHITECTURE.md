@@ -110,7 +110,15 @@ preserving the original source paths.
 Version-control directories, build outputs, caches, virtual environments,
 `node_modules`, and generated artifact directories are excluded from initial
 directory discovery. Dependencies under those paths can be supplied through
-`--solc-remap`.
+`--solc-remap`, or discovered with the opt-in `--auto-remap`.
+
+`spider/remap.py` assembles the remappings before the compiler ladder runs.
+Without `auto_remap` it passes explicit remappings through unchanged and only
+records them. With it, it reads remapping files inside the bounded project
+scope, then walks imports breadth-first from the compiled sources and resolves
+each unresolved non-relative import against fixed local layouts. A prefix is
+remapped only when exactly one file matches; otherwise extraction stops before
+compiling, so a guessed dependency never enters the graph.
 
 Spider creates one source manifest entry for every input or resolved source
 unit and records raw-byte SHA-256, byte length, encoding, and canonical path.

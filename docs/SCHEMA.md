@@ -38,6 +38,7 @@ allowed.
 | `extractor_version` | Installed `spider-solidity-cpg` package version. |
 | `slither_version`, `solc_select_version` | Installed dependency versions. |
 | `solc_version`, `solc_args` | Selected compiler release and arguments. |
+| `solc_remappings` | Import remappings compiled with, in application order: `{"remapping": "[context:]prefix=target", "origin": ...}` with an absolute posix target. `origin` is `cli`, `remappings.txt:<path>`, `foundry.toml:<path>`, or `auto`; explicit entries come first, then file entries in file order, then `auto` entries sorted by prefix. Empty when none. |
 | `compiler_semantic_regime` | Whether the selected release uses checked arithmetic by default. |
 | `node_types`, `edge_types` | Sorted labels present in this graph. |
 | `source_files` | Ordered manifest of compiler-resolved source units. |
