@@ -6,7 +6,7 @@ import pytest
 import spider.solc as solc
 from spider.errors import classify_compile_error
 from spider.extract import ExtractError, extract
-from spider.solc import compatible_versions, expand_candidates, first_solidity_segment, pragma_expressions, pragma_from, solc_candidates, solidity_sources
+from spider.solc import compatible_versions, compile_segment, expand_candidates, pragma_expressions, pragma_from, solc_candidates, solidity_sources
 
 extract_module = importlib.import_module("spider.extract")
 
@@ -30,7 +30,8 @@ def test_retry_order() -> None:
     union = expand_candidates(["^0.4.24", ">=0.5.0"], versions, False)
     assert {item[:3] for item in union} >= {"0.4", "0.5"}
     assert expand_candidates(["^0.8.10"], [(0, 6, 12), (0, 8, 10), (0, 8, 20)], False)[:2] == ["0.8.20", "0.8.10"]
-    assert expand_candidates([], [(0, 5, 17), (0, 8, 20)], False)[0] == "0.8.20"
+    installed = [(0, 4, 24), (0, 4, 26), (0, 5, 17), (0, 8, 11), (0, 8, 20)]
+    assert expand_candidates([], installed, False)[:5] == ["0.4.26", "0.5.17", "0.8.20", "0.4.24", "0.8.11"]
 
 
 def test_pragma_scanning_ignores_comments_and_strings(tmp_path: Path) -> None:
@@ -46,7 +47,12 @@ def test_pragma_scanning_ignores_comments_and_strings(tmp_path: Path) -> None:
     source.write_text(text, encoding="utf-8")
     assert pragma_expressions(source) == ["^0.5.17", ">=0.5.0 <0.6.0"]
     assert pragma_from(source) == "^0.5.17"
-    assert first_solidity_segment(text) == text[: text.index("pragma solidity >=0.5.0")]
+    versions = [(0, 4, 26), (0, 5, 17), (0, 8, 20)]
+    assert compile_segment(text, versions) == text
+    concatenated = "pragma solidity ^0.4.24;\ncontract A {}\npragma solidity ^0.8.0;\ncontract B {}\n"
+    assert compile_segment(concatenated, versions) == concatenated[: concatenated.index("pragma solidity ^0.8.0")]
+    license_first = "pragma solidity ^0.4.11;\n// header\npragma solidity ^0.8.0;\ncontract B {}\n"
+    assert compile_segment(license_first, versions) == license_first
 
 
 def test_project_source_discovery(tmp_path: Path) -> None:
@@ -74,6 +80,8 @@ def test_error_classes() -> None:
     assert classify_compile_error("ParserError: Expected ';' but got 'Identifier'") == "parser"
     assert classify_compile_error("DeclarationError: Undeclared identifier.") == "undeclared"
     assert classify_compile_error("TimeoutExpired") == "timeout"
+    excerpt = 'Error: Data location must be "memory".\n   --> A.sol:9:5:\n    |\n  9 |     uint timeout; // expected\n    |     ^^^^'
+    assert classify_compile_error(excerpt) == "other"
     assert classify_compile_error(None) == "other"
 
 

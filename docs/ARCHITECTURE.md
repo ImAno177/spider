@@ -29,11 +29,17 @@ Solidity source file or project directory
 ## Compiler selection
 
 Spider reads every `pragma solidity` in the compiled sources (comments and
-string literals are blanked first; a concatenated corpus file contributes only
-its first pragma section) and orders installed `solc-select` releases that
-satisfy all of them. For pre-1.0 Solidity it tries the earliest compatible
+string literals are blanked first) and orders installed `solc-select` releases
+that satisfy all of them. For pre-1.0 Solidity it tries the earliest compatible
 minor family first and the newest patch in that family; a source that uses
-`constructor(` tries 0.4.22+ first.
+`constructor(` tries 0.4.22+ first. A source without any pragma tries the
+newest patch of every minor family, oldest family first, before the remaining
+releases, so the capped ladder covers each family once.
+
+A flattened file repeats compatible pragmas and compiles whole. Only a file
+that concatenates units whose pragmas no installed release satisfies together,
+and whose first unit declares a contract, library, or interface, is compiled
+up to its second pragma.
 
 solc rejects any source whose pragma it does not satisfy, so the fallback
 ladder (per-pragma matches, the pinned minor family, then a fixed list) runs

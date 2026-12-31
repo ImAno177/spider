@@ -184,7 +184,8 @@ source path. Failed inputs remain explicit manifest records with an
 
 Spider tries installed `solc` releases that satisfy every pragma, earliest
 minor family first and newest patch first; sources using `constructor(` try
-0.4.22+ first. Only when no installed release satisfies the pragmas does it
+0.4.22+ first, and a source without a pragma tries the newest patch of each
+minor family, oldest first. Only when no installed release satisfies the pragmas does it
 fall back to per-pragma matches, the pinned minor family, and a fixed list.
 Each compiler is tried plain, then with `--optimize` (and `--via-ir` from
 0.8.13) for code-generation failures only. Source errors move to the next

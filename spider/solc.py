@@ -13,6 +13,7 @@ Version = tuple[int, int, int]
 PRAGMA_RE = re.compile(r"\bpragma\s+solidity\s*([^;]+);", re.I)
 TOKEN_RE = re.compile(r"(\^|>=|<=|>|<|=)?\s*(\d+)\s*\.\s*(\d+)(?:\s*\.\s*(\d+))?")
 CONSTRUCTOR_RE = re.compile(r"\bconstructor\s*\(")
+DECLARATION_RE = re.compile(r"\b(?:contract|library|interface)\s+[A-Za-z_$]")
 FALLBACK_SOLC: tuple[str, ...] = ("0.4.26", "0.5.17", "0.6.12", "0.7.6", "0.8.20")
 CONSTRUCTOR_MIN: Version = (0, 4, 22)
 _IGNORED_PROJECT_DIRS = {".git", ".hg", ".svn", ".venv", "artifacts", "build", "cache", "node_modules", "out", "venv"}
@@ -41,10 +42,20 @@ def pragma_from(path: str | Path) -> str:
     return expressions[0] if expressions else ""
 
 
-def first_solidity_segment(source: str) -> str:
-    """Keep source before a second `pragma solidity`, as in concatenated corpus files."""
-    matches = list(PRAGMA_RE.finditer(blank_non_code(source)))
-    return source if len(matches) <= 1 else source[: matches[1].start()]
+def compile_segment(source: str, versions: list[Version]) -> str:
+    """Return the text to compile: the whole source unless it concatenates incompatible units.
+
+    Flattened contracts repeat compatible pragmas and must compile whole. Some
+    corpora instead concatenate files whose pragmas no single release satisfies;
+    then keep the first unit, provided it declares something.
+    """
+    code = blank_non_code(source)
+    matches = list(PRAGMA_RE.finditer(code))
+    if len(matches) <= 1 or not DECLARATION_RE.search(code, 0, matches[1].start()):
+        return source
+    if compatible_versions([match.group(1).strip() for match in matches], versions):
+        return source
+    return source[: matches[1].start()]
 
 
 def solidity_sources(path: str | Path) -> list[Path]:
@@ -113,7 +124,13 @@ def expand_candidates(expressions: list[str], versions: list[Version], uses_cons
     fallback = [item for item in FALLBACK_SOLC if item in installed]
     expressions = [expression.strip() for expression in expressions if expression.strip()]
     if not expressions:
-        return list(dict.fromkeys([_fmt(version) for version in sorted(versions, reverse=True)] + fallback))
+        # Without a pragma any release may apply. Try the newest patch of every
+        # minor family, oldest family first (pragma-less sources predate the
+        # 0.5 breaking changes far more often than not), then the remaining
+        # releases, so a capped ladder still covers each family once.
+        ordered = sorted(versions, key=_version_key)
+        heads = [version for index, version in enumerate(ordered) if index == 0 or ordered[index - 1][:2] != version[:2]]
+        return list(dict.fromkeys([_fmt(version) for version in heads + ordered] + fallback))
 
     intersection = compatible_versions(expressions, versions)
     if intersection:
@@ -148,10 +165,11 @@ def solc_candidates(path: str | Path, version: str | None = None) -> list[tuple[
             raise ValueError(f"solc {version} is not installed; run `solc-select install {version}`")
         return [(version, binary)]
     source_files = solidity_sources(path)
-    texts = [blank_non_code(first_solidity_segment(_read(source))) for source in source_files]
+    installed = installed_solc_versions()
+    texts = [blank_non_code(compile_segment(_read(source), installed)) for source in source_files]
     expressions = [match.group(1).strip() for text in texts for match in PRAGMA_RE.finditer(text)]
     uses_constructor = any(CONSTRUCTOR_RE.search(text) for text in texts)
-    selected = expand_candidates(expressions, installed_solc_versions(), uses_constructor)
+    selected = expand_candidates(expressions, installed, uses_constructor)
     if not selected:
         constraints = sorted(set(filter(None, expressions)))
         raise ValueError(f"No installed solc satisfies {constraints!r}" if constraints else "No installed solc satisfies missing pragma")

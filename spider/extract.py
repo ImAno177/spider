@@ -30,7 +30,7 @@ from slither.visitors.slithir import expression_to_slithir as _slither_expressio
 from ._builder import build_graph as _build_graph
 from ._graph import DOT_REPRESENTATIONS, to_dot
 from .errors import classify_compile_error
-from .solc import first_solidity_segment, solc_candidates, solidity_sources
+from .solc import compile_segment, installed_solc_versions, solc_candidates, solidity_sources
 
 __all__ = ["DOT_REPRESENTATIONS", "ExtractError", "extract", "to_dot"]
 
@@ -415,11 +415,12 @@ def extract(path: str | Path, solc_remaps: list[str] | None = None, solc_version
     project_input = path.is_dir()
     source_files = solidity_sources(path)
     sources = {str(source): source.read_bytes() for source in source_files}
-    # Concatenated corpus files carry a second pragma'd unit; compile only the first.
+    # Corpus files that concatenate incompatible pragma'd units compile only the first.
     truncated: dict[Path, str] = {}
+    installed = installed_solc_versions()
     for source in source_files:
         text = sources[str(source)].decode("utf-8", errors="replace")
-        segment = first_solidity_segment(text)
+        segment = compile_segment(text, installed)
         if segment != text:
             truncated[source] = segment
     attempt_log: list[tuple[str, str, str]] = []
