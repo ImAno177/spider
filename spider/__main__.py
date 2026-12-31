@@ -5,6 +5,7 @@ from pathlib import Path
 
 from . import __version__
 from .extract import DOT_REPRESENTATIONS, ExtractError, extract, to_dot
+from .functions import function_samples
 
 
 def _export_spec(value: str) -> tuple[str, Path]:
@@ -26,13 +27,14 @@ def main() -> None:
     parser.add_argument("source", type=Path, help="Solidity entry file or plain project directory")
     parser.add_argument("output", type=Path, help="NetworkX node-link JSON output")
     parser.add_argument("--export", action="append", default=[], type=_export_spec, metavar="MODE=PATH", help="Export a DOT view; repeat for multiple modes or use edge:LABEL=PATH")
+    parser.add_argument("--functions", type=Path, metavar="PATH.jsonl", help="Also write one CGP-Tuning/Joern-style function-level CPG sample per line")
     parser.add_argument("--solc-remap", action="append", help="Solidity import remapping; repeat when a project omits vendored dependencies")
     parser.add_argument("--solc-version", help="Require this installed solc version instead of selecting from the source pragma")
     args = parser.parse_args()
 
-    destinations = [destination.resolve() for _, destination in args.export]
+    destinations = [destination.resolve() for _, destination in args.export] + ([args.functions.resolve()] if args.functions else [])
     if len(destinations) != len(set(destinations)):
-        parser.error("each export must use a distinct path")
+        parser.error("each export and --functions must use a distinct path")
     try:
         graph = extract(args.source, args.solc_remap, solc_version=args.solc_version)
     except ExtractError as error:
@@ -44,6 +46,10 @@ def main() -> None:
         destination.parent.mkdir(parents=True, exist_ok=True)
         edge_labels = {mode.removeprefix("edge:")} if mode.startswith("edge:") else None
         destination.write_text(to_dot(graph, edge_labels, None if edge_labels else mode), encoding="utf-8")
+    if args.functions:
+        samples = function_samples(graph)
+        args.functions.parent.mkdir(parents=True, exist_ok=True)
+        args.functions.write_text("".join(json.dumps(sample) + "\n" for sample in samples), encoding="utf-8")
     print(f"Spider: {len(graph['nodes'])} nodes, {len(graph['links'])} edges -> {args.output}")
 
 

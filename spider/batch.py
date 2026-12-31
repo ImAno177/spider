@@ -13,6 +13,7 @@ from typing import Any
 
 from . import __version__
 from .errors import classify_compile_error
+from .functions import type_index
 from .solc import pragma_from
 
 _TOOL_KEYS = ("format", "extractor_version", "slither_version", "solc_select_version")
@@ -28,6 +29,8 @@ def _extract_one(source: Path, dataset: Path, output: Path, args: argparse.Names
         command += ["--solc-version", args.solc_version]
     for remapping in args.solc_remap or []:
         command += ["--solc-remap", remapping]
+    if args.functions:
+        command += ["--functions", str(destination.with_suffix(".functions.jsonl"))]
     meta = None
     try:
         result = subprocess.run(command, capture_output=True, text=True, timeout=args.timeout)
@@ -46,6 +49,26 @@ def _extract_one(source: Path, dataset: Path, output: Path, args: argparse.Names
     return record, meta
 
 
+def _write_function_corpus(output: Path, records: list[dict[str, Any]]) -> None:
+    """Concatenate per-file samples in manifest order and write their type vocabularies."""
+    node_labels: set[str] = set()
+    edge_labels: set[str] = set()
+    with (output / "functions.jsonl").open("w", encoding="utf-8") as corpus:
+        for record in records:
+            if record["status"] != "ok":
+                continue
+            path = output / "graphs" / Path(record["source"]).with_suffix(".functions.jsonl")
+            for line in path.read_text(encoding="utf-8").splitlines():
+                sample = json.loads(line)
+                sample["source"] = record["source"]
+                node_labels.update(node["label"] for node in sample["graph"]["nodes"])
+                edge_labels.update(edge["label"] for edge in sample["graph"]["links"])
+                corpus.write(json.dumps(sample) + "\n")
+                record["functions"] = record.get("functions", 0) + 1
+    (output / "node_type_to_index.json").write_text(json.dumps(type_index(node_labels), indent=4) + "\n", encoding="utf-8")
+    (output / "edge_type_to_index.json").write_text(json.dumps(type_index(edge_labels), indent=4) + "\n", encoding="utf-8")
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(prog="spider-batch", description="Batch-extract a Solidity corpus and write a manifest.")
     parser.add_argument("--version", action="version", version=f"%(prog)s {__version__}")
@@ -54,6 +77,7 @@ def main() -> None:
     parser.add_argument("--solc-version", help="Require one installed solc version for every source; default selects from each pragma")
     parser.add_argument("--solc-remap", action="append", help="Solidity import remapping; repeat for multiple remappings")
     parser.add_argument("--timeout", type=float, help="Optional per-file extraction timeout in seconds")
+    parser.add_argument("--functions", action="store_true", help="Also write functions.jsonl (one function-level CPG sample per line) and type vocabularies")
     parser.add_argument("--workers", type=int, default=os.cpu_count() or 1, help="Parallel extraction processes (default: CPU count)")
     args = parser.parse_args()
     if args.workers < 1:
@@ -78,6 +102,8 @@ def main() -> None:
                 edge_types.update(meta["edge_types"])
                 tool_metadata = {key: meta[key] for key in _TOOL_KEYS}
 
+    if args.functions:
+        _write_function_corpus(output, records)
     (output / "manifest.jsonl").write_text("".join(json.dumps(record) + "\n" for record in records), encoding="utf-8")
     compilers = Counter(record["selected_solc"] for record in records if record["status"] == "ok")
     error_classes = Counter(record["error_class"] for record in records if record["status"] == "error")
@@ -86,6 +112,7 @@ def main() -> None:
         "ok": sum(record["status"] == "ok" for record in records),
         "error": len(records) - sum(record["status"] == "ok" for record in records),
         "error_classes": dict(sorted(error_classes.items())),
+        **({"functions": sum(record.get("functions", 0) for record in records)} if args.functions else {}),
         "compilers": dict(sorted(compilers.items())),
         "node_types": sorted(node_types),
         "edge_types": sorted(edge_types),

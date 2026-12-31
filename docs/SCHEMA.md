@@ -150,6 +150,29 @@ vocabulary.
 
 Raw names, code, literal values, IDs, and canonical order are not included in the learnable-attribute whitelist.
 
+## Function-level samples
+
+`spider.function_samples(graph)` and `--functions` emit one JSON object per
+`FUNCTION`, `CONSTRUCTOR`, `SOLIDITY_MODIFIER`, and `STATE_INITIALIZER` node,
+in canonical order of those nodes.
+
+| Field | Meaning |
+| --- | --- |
+| `func` | Source text of the declaration. |
+| `kind`, `contract`, `function` | Root node label, contract name, and signature. |
+| `file`, `line_start`, `line_end` | Declaration source location. |
+| `source` | Corpus-relative input path (`spider-batch` only). |
+| `graph` | Directed multigraph in node-link JSON; edges under both `links` and `edges`. |
+
+A sample contains the root, every node reachable from it through `CONTAINS`
+and `AST` edges without entering another declaration, and every shared node
+(`STATE_VARIABLE`, `BUILTIN_VARIABLE`, `CALL_TARGET`, `IDENTIFIER`, `LITERAL`,
+`MEMBER_NAME`, `ENUM_MEMBER`) adjacent to those nodes. It keeps every Spider
+edge between two member nodes and drops the rest. Nodes have exactly `id`
+(`"0".."n-1"`, root first, then canonical order), `label`, and `CODE` (source
+text, or the name for shared nodes). Links have exactly `source`, `target`,
+`key` (per-pair multigraph index), and `label`.
+
 ## Compatibility
 
 Consumers should check `graph.format` before loading a graph and record

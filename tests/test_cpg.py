@@ -13,6 +13,7 @@ from spider import extract
 from spider._builder import _operation_anchor
 from spider._graph import GRAPH_FORMAT, _canonicalize_graph, _source_manifest
 from spider.extract import _recover_import_alias, _solidity_import_aliases, to_dot
+from spider.functions import function_samples, type_index
 
 FIXTURES = Path(__file__).parent / "fixtures"
 extract_module = importlib.import_module("spider.extract")
@@ -378,3 +379,35 @@ def test_operation_anchor_uses_expression_span_when_cfg_span_is_missing() -> Non
 
     assert _operation_anchor(operation, node) == (expression, "expression_fallback")
 
+
+
+def test_function_samples_match_cgp_tuning_layout() -> None:
+    samples = function_samples(cpg("Bank.sol"))
+    assert [(sample["kind"], sample["function"]) for sample in samples] == [("SOLIDITY_MODIFIER", "onlyOwner()"), ("FUNCTION", "deposit()"), ("FUNCTION", "withdraw(uint256)")]
+    for sample in samples:
+        graph = sample["graph"]
+        nodes, links = graph["nodes"], graph["links"]
+        assert graph["directed"] and graph["multigraph"] and graph["edges"] is links
+        assert [node["id"] for node in nodes] == [str(index) for index in range(len(nodes))]
+        assert all(set(node) == {"id", "label", "CODE"} for node in nodes)
+        assert all(set(edge) == {"source", "target", "key", "label"} for edge in links)
+        assert nodes[0]["label"] == sample["kind"] and sample["func"] == nodes[0]["CODE"]
+        assert {edge["source"] for edge in links} | {edge["target"] for edge in links} <= {node["id"] for node in nodes}
+        pairs: dict = {}
+        for edge in links:
+            assert edge["key"] == pairs.get((edge["source"], edge["target"]), 0)
+            pairs[edge["source"], edge["target"]] = edge["key"] + 1
+    withdraw = samples[2]["graph"]
+    labels = {node["label"] for node in withdraw["nodes"]}
+    assert {"FUNCTION", "PARAMETER", "CALL", "STATE_VARIABLE", "BUILTIN_VARIABLE", "MODIFIER_INVOCATION"} <= labels
+    assert not labels & {"CONTRACT", "SOLIDITY_MODIFIER"}
+    assert {"AST", "CFG", "REACHING_DEF", "LOW_LEVEL_CALL", "STATE_WRITE"} <= {edge["label"] for edge in withdraw["links"]}
+    assert "msg.sender" in {node["CODE"] for node in withdraw["nodes"] if node["label"] == "BUILTIN_VARIABLE"}
+
+
+def test_function_samples_drop_interprocedural_edges() -> None:
+    samples = {sample["function"]: sample for sample in function_samples(cpg("cross", "Vault.sol"))}
+    assert set(samples) == {"constructor(Treasury)", "forward(uint256)", "record(uint256)"}
+    forward = {edge["label"] for edge in samples["forward(uint256)"]["graph"]["links"]}
+    assert "EXTERNAL_CALL" not in forward and "XCFG_CALL" not in forward
+    assert type_index(["CFG", "AST", "CFG"]) == {"AST": 0, "CFG": 1}

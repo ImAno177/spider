@@ -128,6 +128,40 @@ Modes: `ast`, `cfg`, `cdg`, `ddg`, `pdg`, `calls`, and `cpg`.
 `edge:LABEL=PATH` exports one relation, such as
 `--export edge:XCFG_CALL=out/xcfg-call.dot`.
 
+### Function-level samples for CGP-Tuning
+
+`--functions PATH.jsonl` writes one intraprocedural CPG per function,
+constructor, modifier, and state initializer, in the layout that
+[CGP-Tuning](https://github.com/ruijunfeng/CGP-tuning) reads from Joern:
+
+```bash
+spider contracts/Vault.sol out/vault.json --functions out/vault.functions.jsonl
+spider-batch dataset/ out/corpus --functions
+```
+
+Each line holds `func` (the declaration's source), `graph` (node-link JSON
+whose nodes carry exactly `id`, `label`, `CODE` and whose links carry exactly
+`source`, `target`, `key`, `label`), and `kind`, `contract`, `function`,
+`file`, `line_start`, `line_end` for joining your labels. Node ids are
+`"0".."n-1"` with the declaration first, then canonical source order. The edge
+list appears under both `links` and `edges`, so `node_link_graph` loads it on
+every networkx release. `spider-batch --functions` concatenates every sample
+into `functions.jsonl` (with its `source` path) and writes
+`node_type_to_index.json` and `edge_type_to_index.json`, which replace the
+Joern vocabularies in CGP-Tuning's `templates/`:
+
+```python
+sample = json.loads(line)
+sample["target"] = label_for(sample["source"], sample["function"])
+graph = from_networkx(nx.json_graph.node_link_graph(sample["graph"]))
+graph.label = torch.tensor([node_type_to_index[t] for t in graph.label])
+graph.edge_label = torch.tensor([edge_type_to_index[t] for t in graph.edge_label])
+```
+
+Set CGP-Tuning's `num_node_types` and `num_edge_types` to the lengths of those
+vocabularies. Calls into other functions are cut at the sample boundary; use
+the full graph for interprocedural context.
+
 ### Batch extraction
 
 `spider-batch` processes each `.sol` file in an isolated subprocess. One failed

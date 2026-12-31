@@ -10,7 +10,7 @@ Solidity source file or project directory
   -> declarations, source anchors, CFG blocks, and SlithIR operations
   -> control flow, data flow, modifiers, calls, returns, and state effects
   -> canonical node IDs and edge order
-  -> NetworkX node-link JSON and optional DOT views
+  -> NetworkX node-link JSON, optional DOT views, and function-level samples
 ```
 
 ## Modules
@@ -22,6 +22,7 @@ Solidity source file or project directory
 | `spider/extract.py` | Apply Slither compatibility and performance shims, run the retry ladder, and expose `extract`. |
 | `spider/_builder.py` | Construct declarations, control/data flow, calls, returns, modifiers, and state-effect relations. |
 | `spider/_graph.py` | Store graph elements, attach source metadata, canonicalize output, and render DOT views. |
+| `spider/functions.py` | Split a CPG into function-level samples in the CGP-Tuning/Joern node-link layout. |
 | `spider/__main__.py` | Extract one input, write JSON, and process repeated DOT exports. |
 | `spider/batch.py` | Run isolated, parallel corpus extractions and write JSONL provenance and aggregate results. |
 

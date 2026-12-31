@@ -14,8 +14,9 @@ def _run(*args: str, check: bool = True) -> subprocess.CompletedProcess:
 
 
 def test_cli_writes_graph_and_views(tmp_path: Path) -> None:
-    graph_path, calls_dot, xcfg_dot = tmp_path / "bank.json", tmp_path / "calls.dot", tmp_path / "xcfg.dot"
-    _run("spider", str(FIXTURES / "Bank.sol"), str(graph_path), "--solc-version", "0.4.25", "--export", f"calls={calls_dot}", "--export", f"edge:XCFG_CALL={xcfg_dot}")
+    graph_path, calls_dot, xcfg_dot, functions = tmp_path / "bank.json", tmp_path / "calls.dot", tmp_path / "xcfg.dot", tmp_path / "bank.functions.jsonl"
+    _run("spider", str(FIXTURES / "Bank.sol"), str(graph_path), "--solc-version", "0.4.25", "--export", f"calls={calls_dot}", "--export", f"edge:XCFG_CALL={xcfg_dot}", "--functions", str(functions))
+    assert [json.loads(line)["function"] for line in functions.read_text(encoding="utf-8").splitlines()] == ["onlyOwner()", "deposit()", "withdraw(uint256)"]
     assert json.loads(graph_path.read_text(encoding="utf-8"))["graph"]["solc_version"] == "0.4.25"
     assert "LOW_LEVEL_CALL" in calls_dot.read_text(encoding="utf-8")
     assert xcfg_dot.read_text(encoding="utf-8").startswith("digraph")
@@ -35,7 +36,7 @@ def test_batch_manifest(tmp_path: Path) -> None:
     shutil.copy(FIXTURES / "Control.sol", corpus / "Control.sol")
     (corpus / "Bad.sol").write_text("pragma solidity 0.4.25; contract C {", encoding="utf-8")
     review = tmp_path / "review"
-    _run("spider.batch", str(corpus), str(review), "--workers", "2")
+    _run("spider.batch", str(corpus), str(review), "--workers", "2", "--functions")
     records = {record["source"]: record for record in map(json.loads, (review / "manifest.jsonl").read_text(encoding="utf-8").splitlines())}
     summary = json.loads((review / "summary.json").read_text(encoding="utf-8"))
     graph = json.loads((review / "graphs" / "Control.json").read_text(encoding="utf-8"))
@@ -44,6 +45,15 @@ def test_batch_manifest(tmp_path: Path) -> None:
     assert records["Bad.sol"]["status"] == "error" and records["Bad.sol"]["error_class"] == "parser"
     assert (summary["ok"], summary["error"], summary["error_classes"]) == (1, 1, {"parser": 1})
     assert summary["extractor_version"] == __version__
+
+    samples = [json.loads(line) for line in (review / "functions.jsonl").read_text(encoding="utf-8").splitlines()]
+    assert samples and summary["functions"] == records["Control.sol"]["functions"] == len(samples)
+    assert {sample["source"] for sample in samples} == {"Control.sol"}
+    node_index = json.loads((review / "node_type_to_index.json").read_text(encoding="utf-8"))
+    edge_index = json.loads((review / "edge_type_to_index.json").read_text(encoding="utf-8"))
+    assert list(node_index.values()) == list(range(len(node_index))) and list(node_index) == sorted(node_index)
+    assert {node["label"] for sample in samples for node in sample["graph"]["nodes"]} == set(node_index)
+    assert {edge["label"] for sample in samples for edge in sample["graph"]["links"]} == set(edge_index)
 
     timed = tmp_path / "timed"
     _run("spider.batch", str(corpus), str(timed), "--timeout", "0.001")

@@ -11,6 +11,7 @@ These instructions apply to the entire Spider repository.
 | `spider/_graph.py` | Graph primitives, format identifier, metadata, canonicalization, and DOT rendering. |
 | `spider/solc.py` | Scan pragmas and order compatible installed Solidity compilers. |
 | `spider/errors.py` | Classify compiler failures. |
+| `spider/functions.py` | Function-level samples in the CGP-Tuning/Joern node-link layout. |
 | `spider/__main__.py` | `spider` extraction and multi-view export CLI. |
 | `spider/batch.py` | Isolated, parallel corpus extraction. |
 | `tests/test_cpg.py` | Graph content and structural regression gate. |
