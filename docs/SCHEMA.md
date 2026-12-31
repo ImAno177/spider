@@ -153,7 +153,8 @@ Raw names, code, literal values, IDs, and canonical order are not included in th
 ## Function-level samples
 
 `spider.function_samples(graph)` and `--functions` emit one JSON object per
-`FUNCTION`, `CONSTRUCTOR`, `SOLIDITY_MODIFIER`, and `STATE_INITIALIZER` node,
+`FUNCTION`, `CONSTRUCTOR`, `FALLBACK`, `RECEIVE`, `SOLIDITY_MODIFIER`, and
+`STATE_INITIALIZER` node,
 in canonical order of those nodes.
 
 | Field | Meaning |

@@ -6,7 +6,7 @@ from collections import defaultdict
 from typing import Any
 
 # Declarations that own a body; each becomes one sample.
-SAMPLE_ROOTS = frozenset({"FUNCTION", "CONSTRUCTOR", "SOLIDITY_MODIFIER", "STATE_INITIALIZER"})
+SAMPLE_ROOTS = frozenset({"FUNCTION", "CONSTRUCTOR", "FALLBACK", "RECEIVE", "SOLIDITY_MODIFIER", "STATE_INITIALIZER"})
 # Declarations a sample never expands into: other bodies, containers, and storage.
 _DECLARATIONS = SAMPLE_ROOTS | {"CONTRACT", "INTERFACE", "LIBRARY", "STATE_VARIABLE", "ENUM_MEMBER"}
 # Nodes shared across bodies. A sample includes those its own nodes touch, as leaves.

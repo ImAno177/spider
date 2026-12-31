@@ -131,7 +131,7 @@ Modes: `ast`, `cfg`, `cdg`, `ddg`, `pdg`, `calls`, and `cpg`.
 ### Function-level samples for CGP-Tuning
 
 `--functions PATH.jsonl` writes one intraprocedural CPG per function,
-constructor, modifier, and state initializer, in the layout that
+constructor, fallback, receive, modifier, and state initializer, in the layout that
 [CGP-Tuning](https://github.com/ruijunfeng/CGP-tuning) reads from Joern:
 
 ```bash

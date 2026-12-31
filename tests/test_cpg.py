@@ -411,3 +411,13 @@ def test_function_samples_drop_interprocedural_edges() -> None:
     forward = {edge["label"] for edge in samples["forward(uint256)"]["graph"]["links"]}
     assert "EXTERNAL_CALL" not in forward and "XCFG_CALL" not in forward
     assert type_index(["CFG", "AST", "CFG"]) == {"AST": 0, "CFG": 1}
+
+
+def test_function_samples_include_fallback_and_receive(tmp_path: Path) -> None:
+    source = tmp_path / "Payable.sol"
+    source.write_text(
+        "pragma solidity 0.6.12;\ncontract Payable {\n    uint256 total;\n    fallback() external payable { total += msg.value; }\n    receive() external payable { total += 1; }\n}\n",
+        encoding="utf-8",
+    )
+    kinds = [sample["kind"] for sample in function_samples(checked(extract(source)))]
+    assert {"FALLBACK", "RECEIVE"} <= set(kinds)
