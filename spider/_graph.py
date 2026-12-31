@@ -520,6 +520,17 @@ def _contract_functions(contract: Any) -> list[tuple[Any, str]]:
     return result
 
 
+def _declaration_scopes(slither: Any) -> list[tuple[Any, list[tuple[Any, str]]]]:
+    """Contracts with their functions, then file-level free functions with no owning contract."""
+    free: dict[str, Any] = {}
+    for unit in getattr(slither, "compilation_units", []):
+        for function in getattr(unit, "functions_top_level", []):
+            free.setdefault(_function_key(function), function)
+    scopes: list[tuple[Any, list[tuple[Any, str]]]] = [(contract, _contract_functions(contract)) for contract in slither.contracts]
+    scopes.append((None, [(free[key], _function_label(free[key], False)) for key in sorted(free)]))
+    return scopes
+
+
 def _call_target(call: Any) -> Any:
     if isinstance(call, tuple):
         call = call[-1]

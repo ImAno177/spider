@@ -13,9 +13,9 @@ from ._graph import (
     _call_target,
     _canonical_path,
     _canonicalize_graph,
-    _contract_functions,
     _contract_key,
     _declaration_attributes,
+    _declaration_scopes,
     _declared,
     _function_attributes,
     _function_key,
@@ -162,6 +162,36 @@ def _add_return_checks(graph: _Graph) -> None:
                     graph.edge(call, revert, "CHECKS_RETURN", via="branch", branch=branch["label"])
 
 
+def _add_contract(graph: _Graph, contract: Any, sources: dict[str, bytes], contract_ids: dict[str, str], state_ids: dict[str, str], variable_ids: dict[int, str]) -> str:
+    contract_key = _contract_key(contract)
+    contract_label = (getattr(contract, "contract_kind", None) or "contract").upper()
+    contract_id = graph.node(
+        contract_label,
+        contract.name,
+        contract,
+        sources,
+        contract_name=contract.name,
+        declaration_role="contract",
+        has_inline_assembly=False,
+    )
+    for state in _declared(contract, "state_variables"):
+        state_id = graph.node(
+            "STATE_VARIABLE",
+            state.name,
+            state,
+            sources,
+            contract_name=contract.name,
+            solidity_type=str(getattr(state, "type", "")),
+            visibility=getattr(state, "visibility", None),
+            **_declaration_attributes(state, "state"),
+        )
+        state_ids[_variable_key(state)] = state_id
+        variable_ids[id(state)] = state_id
+        graph.edge(contract_id, state_id, "AST")
+    contract_ids[contract_key] = contract_id
+    return contract_id
+
+
 def build_graph(
     slither: Any,
     path: Path,
@@ -192,40 +222,19 @@ def build_graph(
             declaration = declaration.points_to
         return variable_ids.get(id(declaration)) or state_ids.get(_variable_key(declaration))
 
-    for contract in slither.contracts:
-        contract_key = _contract_key(contract)
-        contract_label = (getattr(contract, "contract_kind", None) or "contract").upper()
-        contract_ids[contract_key] = graph.node(
-            contract_label,
-            contract.name,
-            contract,
-            sources,
-            contract_name=contract.name,
-            declaration_role="contract",
-            has_inline_assembly=False,
-        )
-        for state in _declared(contract, "state_variables"):
-            state_id = graph.node(
-                "STATE_VARIABLE",
-                state.name,
-                state,
-                sources,
-                contract_name=contract.name,
-                solidity_type=str(getattr(state, "type", "")),
-                visibility=getattr(state, "visibility", None),
-                **_declaration_attributes(state, "state"),
-            )
-            state_ids[_variable_key(state)] = state_id
-            variable_ids[id(state)] = state_id
-            graph.edge(contract_ids[contract_key], state_id, "AST")
-        for function, label in _contract_functions(contract):
+    for contract, functions in _declaration_scopes(slither):
+        if contract is None:
+            contract_name, contract_id = None, None
+        else:
+            contract_name, contract_id = contract.name, _add_contract(graph, contract, sources, contract_ids, state_ids, variable_ids)
+        for function, label in functions:
             function_key = _function_key(function)
             function_id = graph.node(
                 label,
                 function.full_name,
                 function,
                 sources,
-                contract_name=contract.name,
+                contract_name=contract_name,
                 function_name=function.name,
                 visibility=getattr(function, "visibility", None),
                 payable=bool(getattr(function, "payable", False)),
@@ -235,16 +244,17 @@ def build_graph(
                 **_function_attributes(function),
             )
             function_ids[function_key] = function_id
-            graph.edge(contract_ids[contract_key], function_id, "CONTAINS")
-            entry = graph.node("FUNCTION_ENTRY", function.full_name, contract_name=contract.name, function_name=function.name)
-            exit_ = graph.node("FUNCTION_EXIT", function.full_name, contract_name=contract.name, function_name=function.name)
+            if contract_id is not None:
+                graph.edge(contract_id, function_id, "CONTAINS")
+            entry = graph.node("FUNCTION_ENTRY", function.full_name, contract_name=contract_name, function_name=function.name)
+            exit_ = graph.node("FUNCTION_EXIT", function.full_name, contract_name=contract_name, function_name=function.name)
             graph.edge(function_id, entry, "CONTAINS")
             graph.edge(function_id, exit_, "CONTAINS")
             modifiers = [_function_key(modifier) for modifier in getattr(function, "modifiers", [])]
             body_entry, body_exit = entry, exit_
             if modifiers:
-                body_entry = graph.node("FUNCTION_BODY_ENTRY", function.full_name, contract_name=contract.name, function_name=function.name)
-                body_exit = graph.node("FUNCTION_BODY_EXIT", function.full_name, contract_name=contract.name, function_name=function.name)
+                body_entry = graph.node("FUNCTION_BODY_ENTRY", function.full_name, contract_name=contract_name, function_name=function.name)
+                body_exit = graph.node("FUNCTION_BODY_EXIT", function.full_name, contract_name=contract_name, function_name=function.name)
                 graph.edge(function_id, body_entry, "CONTAINS")
                 graph.edge(function_id, body_exit, "CONTAINS")
             parameter_ids[function_key] = []
@@ -255,7 +265,7 @@ def build_graph(
                     parameter.name,
                     parameter,
                     sources,
-                    contract_name=contract.name,
+                    contract_name=contract_name,
                     function_name=function.name,
                     parameter_index=parameter_index,
                     solidity_type=str(getattr(parameter, "type", "")),
@@ -270,7 +280,7 @@ def build_graph(
                     parameter.name,
                     parameter,
                     sources,
-                    contract_name=contract.name,
+                    contract_name=contract_name,
                     function_name=function.name,
                     parameter_index=parameter_index,
                     solidity_type=str(getattr(parameter, "type", "")),
@@ -285,7 +295,7 @@ def build_graph(
                     local.name,
                     local,
                     sources,
-                    contract_name=contract.name,
+                    contract_name=contract_name,
                     function_name=function.name,
                     solidity_type=str(getattr(local, "type", "")),
                     **_declaration_attributes(local, "local"),
@@ -307,13 +317,14 @@ def build_graph(
             }
 
     state_node_ids = set(state_ids.values())
-    for contract in slither.contracts:
-        contract_key = _contract_key(contract)
+    for contract, functions in _declaration_scopes(slither):
+        contract_name = getattr(contract, "name", None)
+        contract_id = contract_ids.get(_contract_key(contract)) if contract is not None else None
         for parent in getattr(contract, "inheritance", []):
             parent_key = _contract_key(parent)
             if parent_key in contract_ids:
-                graph.edge(contract_ids[contract_key], contract_ids[parent_key], "INHERITS")
-        for function, _ in _contract_functions(contract):
+                graph.edge(contract_id, contract_ids[parent_key], "INHERITS")
+        for function, _ in functions:
             function_key = _function_key(function)
             function_id = function_ids[function_key]
             flow = flows[function_key]
@@ -333,10 +344,11 @@ def build_graph(
                     label = node_type
                 else:
                     label = "BASIC_BLOCK"
-                cfg_id = graph.node(label, str(node), node, sources, contract_name=contract.name, function_name=function.name, solidity_cfg_type=node_type)
+                cfg_id = graph.node(label, str(node), node, sources, contract_name=contract_name, function_name=function.name, solidity_cfg_type=node_type)
                 if node_type == "ASSEMBLY":
                     graph.update_node(function_id, has_inline_assembly=True)
-                    graph.update_node(contract_ids[contract_key], has_inline_assembly=True)
+                    if contract_id is not None:
+                        graph.update_node(contract_id, has_inline_assembly=True)
                 cfg_ids[id(node)] = cfg_id
                 flow["blocks"].append(cfg_id)
                 flow["successors"][cfg_id] = []
@@ -383,7 +395,7 @@ def build_graph(
                         str(operation),
                         operation_anchor,
                         sources,
-                        contract_name=contract.name,
+                        contract_name=contract_name,
                         function_name=function.name,
                         operation_type=operation_name,
                         evaluation_index=evaluation_index,
@@ -528,8 +540,8 @@ def build_graph(
             _add_dataflow(graph, flow["blocks"], predecessors, operations_by_block, {id(parameter): {parameter_id} for parameter, parameter_id in parameter_ids[function_key]})
             _add_control_dependence(graph, flow["body_entry"], flow["body_exit"], flow["blocks"], flow["successors"])
 
-    for contract in slither.contracts:
-        for function, _ in _contract_functions(contract):
+    for _, functions in _declaration_scopes(slither):
+        for function, _ in functions:
             function_key = _function_key(function)
             flow = flows[function_key]
             modifiers = flow["modifiers"]

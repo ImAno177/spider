@@ -14,7 +14,7 @@ python -m pip install -e '.[dev]'
 Install the Solidity compiler versions required by the fixtures:
 
 ```bash
-solc-select install 0.4.25 0.6.12 0.8.11 0.8.20
+solc-select install 0.4.9 0.4.25 0.6.12 0.8.11 0.8.20
 ```
 
 ## Required checks

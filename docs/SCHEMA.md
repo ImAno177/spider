@@ -150,6 +150,13 @@ vocabulary.
 
 Raw names, code, literal values, IDs, and canonical order are not included in the learnable-attribute whitelist.
 
+## Free functions
+
+File-level functions (Solidity 0.7.1+) are `FUNCTION` nodes with a `null`
+`contract_name` and no `CONTAINS` parent. Calls to them, including through
+user-defined operators, resolve to `INTERNAL_CALL` like any other internal
+call.
+
 ## Function-level samples
 
 `spider.function_samples(graph)` and `--functions` emit one JSON object per
@@ -160,7 +167,7 @@ in canonical order of those nodes.
 | Field | Meaning |
 | --- | --- |
 | `func` | Source text of the declaration. |
-| `kind`, `contract`, `function` | Root node label, contract name, and signature. |
+| `kind`, `contract`, `function` | Root node label, contract name (`null` for free functions), and signature. |
 | `file`, `line_start`, `line_end` | Declaration source location. |
 | `source` | Corpus-relative input path (`spider-batch` only). |
 | `graph` | Directed multigraph in node-link JSON; edges under both `links` and `edges`. |

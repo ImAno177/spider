@@ -59,6 +59,8 @@ narrow, documented in place, and removable once upstream fixes the issue:
   superlinear and dominated large-contract extraction (a 150-function contract
   went from about 180 s to about 3 s with byte-identical output).
 - Render literals without rebuilding a 5000-entry type-name list per call.
+- Recover the source-unit index for solc 0.4.0-0.4.12, which omits `src` on
+  `SourceUnit`; without it every node of those compilers lost its source anchor.
 
 ## Project construction
 

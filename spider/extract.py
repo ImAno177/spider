@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import os
 import posixpath
+import re
 import tempfile
 from contextlib import nullcontext
 from pathlib import Path
@@ -195,6 +196,24 @@ def _fast_literal_str(literal: Any) -> str:
 
 
 _slither_literal.Literal.__str__ = _fast_literal_str
+
+# solc 0.4.0-0.4.12 omit `src` on SourceUnit, so Slither guesses the file index
+# from how many sources it has loaded. Up to 0.4.10 child `src` fields count files
+# from 1, so that guess matches no file and every node loses its source anchor.
+# Read the index the compiler actually used from the unit's children instead.
+_parse_source_unit = _slither_compilation_unit_solc.SlitherCompilationUnitSolc._parse_source_unit
+
+
+def _parse_source_unit_with_child_index(parser: Any, data: dict[str, Any], filename: str) -> None:
+    if "src" not in data:
+        indices = {match.group(1) for child in data.get("children") or data.get("nodes") or [] if (match := _SRC_FILE_INDEX.match(str(child.get("src", ""))))}
+        if len(indices) == 1:
+            data = {**data, "src": f"0:0:{indices.pop()}"}
+    _parse_source_unit(parser, data, filename)
+
+
+_SRC_FILE_INDEX = re.compile(r"\d+:\d+:(\d+)$")
+_slither_compilation_unit_solc.SlitherCompilationUnitSolc._parse_source_unit = _parse_source_unit_with_child_index
 
 # solc 0.5.12 emits numeric ``symbolAliases`` references. Slither rejects them
 # even though the original import statement contains the exact source name.

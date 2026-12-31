@@ -413,11 +413,39 @@ def test_function_samples_drop_interprocedural_edges() -> None:
     assert type_index(["CFG", "AST", "CFG"]) == {"AST": 0, "CFG": 1}
 
 
-def test_function_samples_include_fallback_and_receive(tmp_path: Path) -> None:
-    source = tmp_path / "Payable.sol"
-    source.write_text(
-        "pragma solidity 0.6.12;\ncontract Payable {\n    uint256 total;\n    fallback() external payable { total += msg.value; }\n    receive() external payable { total += 1; }\n}\n",
-        encoding="utf-8",
-    )
-    kinds = [sample["kind"] for sample in function_samples(checked(extract(source)))]
-    assert {"FALLBACK", "RECEIVE"} <= set(kinds)
+
+def test_function_samples_cover_every_solidity_function_kind() -> None:
+    graph = cpg("FunctionKinds.sol")
+    samples = function_samples(graph)
+    kinds = {(sample["kind"], sample["contract"], sample["function"]) for sample in samples}
+    assert {
+        ("FUNCTION", None, "add(Amount,Amount)"),
+        ("FUNCTION", None, "freeHelper(uint256)"),
+        ("FUNCTION", "IKinds", "external_()"),
+        ("FUNCTION", "MathLib", "twice(uint256)"),
+        ("FUNCTION", "Base", "hook()"),
+        ("SOLIDITY_MODIFIER", "Base", "guarded()"),
+        ("SOLIDITY_MODIFIER", "FunctionKinds", "guarded()"),
+        ("CONSTRUCTOR", "FunctionKinds", "constructor()"),
+        ("RECEIVE", "FunctionKinds", "receive()"),
+        ("FALLBACK", "FunctionKinds", "fallback()"),
+        ("FUNCTION", "FunctionKinds", "overloaded(uint256)"),
+        ("FUNCTION", "FunctionKinds", "overloaded(uint256,uint256)"),
+        ("FUNCTION", "FunctionKinds", "viewer()"),
+        ("FUNCTION", "FunctionKinds", "guardedCall(IKinds)"),
+        ("STATE_INITIALIZER", "FunctionKinds", "slitherConstructorVariables()"),
+    } <= kinds
+    assert all(sample["line_start"] and sample["func"] for sample in samples)
+    nodes = {node["id"]: node for node in graph["nodes"]}
+    free_calls = {nodes[edge["target"]]["name"] for edge in graph["links"] if edge["label"] == "INTERNAL_CALL" and nodes[edge["target"]].get("contract_name") is None}
+    assert free_calls == {"add(Amount,Amount)", "freeHelper(uint256)"}
+
+
+def test_legacy_solc_keeps_source_anchors() -> None:
+    graph = cpg("LegacyFunctionKinds.sol")
+    assert graph["graph"]["solc_version"] == "0.4.9"
+    assert "missing" not in graph["graph"]["source_mapping_coverage"]
+    samples = function_samples(graph)
+    assert [(sample["kind"], sample["line_start"]) for sample in samples if sample["kind"] != "STATE_INITIALIZER"] == [
+        ("CONSTRUCTOR", 7), ("SOLIDITY_MODIFIER", 11), ("FALLBACK", 16), ("FUNCTION", 20), ("FUNCTION", 24)
+    ]
