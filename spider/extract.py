@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import bisect
 import logging
 import os
 import posixpath
@@ -14,6 +15,7 @@ from pathlib import Path
 from typing import Any
 
 from crytic_compile import CryticCompile
+from crytic_compile import crytic_compile as _crytic_compile
 from crytic_compile.compilation_unit import CompilationUnit
 from crytic_compile.compiler.compiler import CompilerVersion
 from crytic_compile.platform import solc_standard_json as _standard_json
@@ -217,6 +219,38 @@ def _fast_literal_str(literal: Any) -> str:
 
 
 _slither_literal.Literal.__str__ = _fast_literal_str
+
+
+# crytic-compile maps offsets to (line, column) through a dict with one entry
+# per source byte, built for every file. Compute each position on demand by
+# bisecting line starts instead; values match upstream, including KeyError for
+# offsets past the end of the file.
+class _OffsetLines(dict):
+    def __init__(self, starts: list[int], end: int) -> None:
+        super().__init__()
+        self._starts, self._end = starts, end
+
+    def __missing__(self, offset: int) -> tuple[int, int]:
+        if type(offset) is not int or not 0 <= offset <= self._end:
+            raise KeyError(offset)
+        if offset == self._end:
+            return len(self._starts) + 1, 0
+        line = bisect.bisect_right(self._starts, offset)
+        return line, offset - self._starts[line - 1] + 1
+
+
+def _cache_offset_to_line(crytic: Any, file: Any) -> None:
+    if file not in crytic._cached_line_to_code:
+        crytic._get_cached_line_to_code(file)
+    starts, offset, line_offsets = [], 0, crytic._cached_line_to_offset[file]
+    for line_number, line in enumerate(crytic._cached_line_to_code[file], start=1):
+        line_offsets[line_number] = offset
+        starts.append(offset)
+        offset += len(line)
+    crytic._cached_offset_to_line[file] = _OffsetLines(starts, offset)
+
+
+_crytic_compile.CryticCompile._get_cached_offset_to_line = _cache_offset_to_line
 
 # solc < 0.4.12 omits `src` on SourceUnit, so Slither guesses the file index
 # from how many sources it has loaded. Up to 0.4.10 child `src` fields count files

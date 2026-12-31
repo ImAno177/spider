@@ -407,10 +407,16 @@ def _source_manifest(sources: dict[str, bytes]) -> list[dict[str, Any]]:
 def _attach_source_manifest(data: dict[str, Any], sources: dict[str, bytes]) -> None:
     manifest = _source_manifest(sources)
     by_path = {entry["path"]: entry for entry in manifest}
+    file_ids: dict[str, int | None] = {}
     for node in data["nodes"]:
         filename = node.get("file")
-        entry = by_path.get(_canonical_path(filename)) if filename else None
-        node["file_id"] = entry["file_id"] if entry else None
+        if not filename:
+            node["file_id"] = None
+            continue
+        if filename not in file_ids:
+            entry = by_path.get(_canonical_path(filename))
+            file_ids[filename] = entry["file_id"] if entry else None
+        node["file_id"] = file_ids[filename]
     data["graph"]["source_files"] = manifest
     data["graph"]["source_mapping_coverage"] = dict(Counter(node.get("source_mapping_status", "missing") for node in data["nodes"]))
 
@@ -426,26 +432,45 @@ def _canonicalize_graph(data: dict[str, Any]) -> None:
 
     # `file` is an absolute host path; file_id + exact byte anchor carry the
     # same ordering information without making workspace location a key.
-    base = {node["id"]: _STABLE_JSON({key: value for key, value in node.items() if key not in {"id", "order", "file"}}) + "\n" for node in nodes}
-    colors = {node_id: sha256(payload[:-1].encode("utf-8")).hexdigest() for node_id, payload in base.items()}
+    ids = [node["id"] for node in nodes]
+    index = {node_id: position for position, node_id in enumerate(ids)}
+    base = [_STABLE_JSON({key: value for key, value in node.items() if key not in {"id", "order", "file"}}) + "\n" for node in nodes]
+    # The extra last slot is the empty color of an absent callsite.
+    colors = [sha256(payload[:-1].encode("utf-8")).hexdigest() for payload in base] + [""]
+    missing = len(ids)
     # Weisfeiler-Lehman refinement over (direction, edge attributes, neighbor, callsite).
-    incident: dict[str, list[tuple[str, str, str | None]]] = {node_id: [] for node_id in base}
+    incident: list[list[tuple[str, int, int]]] = [[] for _ in ids]
+    prefixes: dict[tuple[Any, ...], tuple[str, str]] = {}
     for edge in links:
-        attrs = _STABLE_JSON({key: value for key, value in edge.items() if key not in {"source", "target", "callsite"}})
-        callsite = edge.get("callsite")
-        incident[edge["source"]].append((f"O|{attrs}|", edge["target"], callsite))
-        incident[edge["target"]].append((f"I|{attrs}|", edge["source"], callsite))
+        items = {key: value for key, value in edge.items() if key not in {"source", "target", "callsite"}}
+        # Value types are part of the key: 1, 1.0 and True compare equal but encode differently.
+        cache_key = tuple((key, type(value), value) for key, value in items.items())
+        try:
+            outgoing, incoming = prefixes[cache_key]
+        except KeyError:
+            attrs = _STABLE_JSON(items)
+            outgoing, incoming = prefixes[cache_key] = (f"O|{attrs}|", f"I|{attrs}|")
+        except TypeError:  # unhashable attribute values
+            attrs = _STABLE_JSON(items)
+            outgoing, incoming = f"O|{attrs}|", f"I|{attrs}|"
+        source, target = index[edge["source"]], index[edge["target"]]
+        callsite = index.get(edge.get("callsite"), missing)
+        incident[source].append((outgoing, target, callsite))
+        incident[target].append((incoming, source, callsite))
+    encoded = [payload.encode("utf-8") for payload in base]
     for _ in range(8):
-        get = colors.get
-        updated = {
-            node_id: sha256(
-                (base[node_id] + "\n".join(sorted([f"{prefix}{colors[neighbor]}|{get(callsite, '')}" for prefix, neighbor, callsite in entries]))).encode("utf-8")
-            ).hexdigest()
-            for node_id, entries in incident.items()
-        }
+        current = colors
+        updated = []
+        for payload, entries in zip(encoded, incident):
+            digest = sha256(payload)
+            digest.update("\n".join(sorted([f"{prefix}{current[neighbor]}|{current[callsite]}" for prefix, neighbor, callsite in entries])).encode("utf-8"))
+            updated.append(digest.hexdigest())
+        updated.append("")
         if updated == colors:
             break
         colors = updated
+    color_of = dict(zip(ids, colors))
+    base_of = dict(zip(ids, base))
 
     def rank(node: dict[str, Any]) -> tuple[Any, ...]:
         file_id, byte_start, byte_end = node.get("file_id"), node.get("byte_start"), node.get("byte_end")
@@ -454,8 +479,8 @@ def _canonicalize_graph(data: dict[str, Any]) -> None:
             byte_start if isinstance(byte_start, int) else -1,
             byte_end if isinstance(byte_end, int) else -1,
             node["label"],
-            colors[node["id"]],
-            base[node["id"]],
+            color_of[node["id"]],
+            base_of[node["id"]],
         )
 
     ordered = sorted(nodes, key=rank)
