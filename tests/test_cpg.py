@@ -29,6 +29,7 @@ def checked(graph: dict) -> dict:
     assert all(edge["callsite"] in ids for edge in links if "callsite" in edge)
     assert meta["node_types"] == sorted({node["label"] for node in nodes})
     assert meta["edge_types"] == sorted({edge["label"] for edge in links})
+    assert not any(" object at 0x" in node["name"] for node in nodes)
     for node in nodes:
         if node["file"] is None:
             assert node["file_id"] is None
@@ -449,3 +450,8 @@ def test_legacy_solc_keeps_source_anchors() -> None:
     assert [(sample["kind"], sample["line_start"]) for sample in samples if sample["kind"] != "STATE_INITIALIZER"] == [
         ("CONSTRUCTOR", 7), ("SOLIDITY_MODIFIER", 11), ("FALLBACK", 16), ("FUNCTION", 20), ("FUNCTION", 24)
     ]
+
+
+def test_address_balance_read_has_a_stable_type() -> None:
+    names = {node["name"] for node in cpg("AddressBalance.sol")["nodes"] if node["label"] == "BINARY_OPERATION"}
+    assert names == {"TMP_0(uint256) = REF_0 - reserved"}

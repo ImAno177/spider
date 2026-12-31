@@ -237,17 +237,27 @@ def _array_storage_size_with_hex_literals(array_type: Any) -> tuple[int, bool]:
 
 _slither_array_type.ArrayType.storage_size = property(_array_storage_size_with_hex_literals)
 
-# Slither 0.11.5 leaves a single-return call type wrapped in a list, then tries
-# to use that list as a dict key. Normalize the representation before its own
-# type propagation; remove this shim when upstream fixes the conversion.
+# Slither 0.11.5 leaves single-return types wrapped in a list: a high-level call
+# destination (which it then uses as a dict key) and the result of an address
+# `balance`/`code`/`codehash` read. The list's repr embeds object addresses, so
+# operation names changed on every run. Unwrap both around its type propagation;
+# remove this shim when upstream fixes the conversion.
 _propagate_types = _slither_convert.propagate_types
 
 
+def _unwrap_single_type(variable: Any) -> None:
+    variable_type = getattr(variable, "type", None)
+    if isinstance(variable_type, list) and len(variable_type) == 1:
+        variable.set_type(variable_type[0])
+
+
 def _propagate_single_type(ir: Any, node: Any) -> Any:
-    destination_type = getattr(getattr(ir, "destination", None), "type", None)
-    if isinstance(ir, HighLevelCall) and isinstance(destination_type, list) and len(destination_type) == 1:
-        ir.destination.set_type(destination_type[0])
-    return _propagate_types(ir, node)
+    if isinstance(ir, HighLevelCall):
+        _unwrap_single_type(getattr(ir, "destination", None))
+    result = _propagate_types(ir, node)
+    for operation in (ir, result):
+        _unwrap_single_type(getattr(operation, "lvalue", None))
+    return result
 
 
 _slither_convert.propagate_types = _propagate_single_type
