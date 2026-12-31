@@ -164,8 +164,11 @@ the full graph for interprocedural context.
 
 ### Batch extraction
 
-`spider-batch` processes each `.sol` file in an isolated subprocess. One failed
-input does not stop the corpus run, and the output directory must be empty.
+`spider-batch` runs `--workers` worker processes that each import Slither once
+and extract files one at a time. A file that exceeds `--timeout` or crashes its
+worker has that worker's process group (its `solc` included) killed and a fresh
+worker started, so one bad input never stops the corpus run. Workers are also
+recycled every 100 files. The output directory must be empty.
 
 ```bash
 spider-batch dataset/ out/corpus --timeout 30 --workers 8
@@ -175,7 +178,7 @@ Results are written to `graphs/`, `manifest.jsonl`, and `summary.json`.
 `--workers` defaults to the CPU count; manifest order is always sorted by
 source path. Failed inputs remain explicit manifest records with an
 `error_class` (`parser`, `undeclared`, `pragma_mismatch`, `missing_import`,
-`constructor_lparen`, `timeout`, or `other`), and `summary.json` counts them.
+`constructor_lparen`, `timeout`, `crash`, or `other`), and `summary.json` counts them.
 
 ### Compiler selection
 

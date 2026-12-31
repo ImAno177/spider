@@ -24,7 +24,7 @@ Solidity source file or project directory
 | `spider/_graph.py` | Store graph elements, attach source metadata, canonicalize output, and render DOT views. |
 | `spider/functions.py` | Split a CPG into function-level samples in the CGP-Tuning/Joern node-link layout. |
 | `spider/__main__.py` | Extract one input, write JSON, and process repeated DOT exports. |
-| `spider/batch.py` | Run isolated, parallel corpus extractions and write JSONL provenance and aggregate results. |
+| `spider/batch.py` | Run corpus extractions on reusable, killable worker processes and write JSONL provenance and aggregate results. |
 
 ## Compiler selection
 
@@ -58,6 +58,9 @@ narrow, documented in place, and removable once upstream fixes the issue:
   definitions and never reads those contexts, whose transitive closure is
   superlinear and dominated large-contract extraction (a 150-function contract
   went from about 180 s to about 3 s with byte-identical output).
+- Skip SlithIR SSA construction (`convert_expression_to_slithir_ssa`, top-level
+  `generate_slithir_ssa`, `fix_phi`, `update_read_write_using_ssa`). Spider reads
+  only `node.irs`; output is byte-identical without it.
 - Render literals without rebuilding a 5000-entry type-name list per call.
 - Recover the source-unit index for solc 0.4.0-0.4.12, which omits `src` on
   `SourceUnit`; without it every node of those compilers lost its source anchor.

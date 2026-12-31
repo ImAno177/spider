@@ -12,6 +12,8 @@ from typing import Any
 
 from crytic_compile import CryticCompile
 from crytic_compile.platform.solc_standard_json import SolcStandardJson
+from slither.core.declarations import contract as _slither_contract
+from slither.core.declarations import function_top_level as _slither_function_top_level
 from slither.core.expressions import literal as _slither_literal
 from slither.core.solidity_types import ElementaryType
 from slither.core.solidity_types import array_type as _slither_array_type
@@ -178,6 +180,12 @@ def _handle_import_aliases_with_recovery(symbol_aliases: list[dict[str, Any]], i
 # Slither's data-dependency contexts. Their transitive closure is superlinear in
 # function size and dominates extraction time on large contracts, so skip it.
 _slither_compilation_unit_solc.compute_dependency = lambda compilation_unit: None
+
+# The same holds for SlithIR SSA: Spider reads only `node.irs`, never `irs_ssa`,
+# phi nodes, or SSA read/write sets, so skip SSA construction and its fix-ups.
+for _ssa_pass in ("convert_expression_to_slithir_ssa", "fix_phi", "update_read_write_using_ssa"):
+    setattr(_slither_contract.Contract, _ssa_pass, lambda contract: None)
+_slither_function_top_level.FunctionTopLevel.generate_slithir_ssa = lambda function, all_ssa_state_variables_instances: None
 
 # Slither 0.11.5 renders every literal by concatenating ~5000 type names into a
 # fresh list and scanning it. An ElementaryType never equals those strings, so

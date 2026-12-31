@@ -1,52 +1,130 @@
-"""Extract every Solidity file in a corpus, one isolated process per file."""
+"""Extract every Solidity file in a corpus with isolated, reusable worker processes."""
 
 import argparse
 import json
+import multiprocessing
 import os
-import subprocess
-import sys
+import signal
 import time
 from collections import Counter
-from concurrent.futures import ThreadPoolExecutor
+from multiprocessing.connection import Connection, wait
 from pathlib import Path
 from typing import Any
 
 from . import __version__
 from .errors import classify_compile_error
-from .functions import type_index
+from .functions import function_samples, type_index
 from .solc import pragma_from
 
 _TOOL_KEYS = ("format", "extractor_version", "slither_version", "solc_select_version")
+_TASKS_PER_WORKER = 100
 
 
-def _extract_one(source: Path, dataset: Path, output: Path, args: argparse.Namespace) -> tuple[dict[str, Any], dict[str, Any] | None]:
-    started = time.monotonic()
-    relative = source.relative_to(dataset)
-    record: dict[str, Any] = {"source": relative.as_posix(), "pragma": pragma_from(source), "requested_solc": args.solc_version or "auto"}
-    destination = output / "graphs" / relative.with_suffix(".json")
-    command = [sys.executable, "-m", "spider", str(source), str(destination)]
-    if args.solc_version:
-        command += ["--solc-version", args.solc_version]
-    for remapping in args.solc_remap or []:
-        command += ["--solc-remap", remapping]
-    if args.functions:
-        command += ["--functions", str(destination.with_suffix(".functions.jsonl"))]
-    meta = None
+def _extract_one(task: dict[str, Any]) -> tuple[dict[str, Any], dict[str, Any] | None]:
+    """Extract one source and write its graph (and samples); return manifest fields and graph metadata."""
+    from .extract import extract
+
+    destination = Path(task["destination"])
     try:
-        result = subprocess.run(command, capture_output=True, text=True, timeout=args.timeout)
-        if result.returncode:
-            raise RuntimeError((result.stderr or result.stdout).strip())
-        graph = json.loads(destination.read_text(encoding="utf-8"))
-        meta = graph["graph"]
-        record.update(status="ok", selected_solc=meta["solc_version"], solc_args=meta["solc_args"], nodes=len(graph["nodes"]), edges=len(graph["links"]))
-    except subprocess.TimeoutExpired as error:
-        record.update(status="error", selected_solc=None, error=f"TimeoutExpired: {error}", error_class="timeout")
+        graph = extract(task["source"], task["solc_remap"], solc_version=task["solc_version"])
     except Exception as error:
         text = f"{type(error).__name__}: {error}"
-        cause = text.split("\n[spider] tried:", 1)[0]
-        record.update(status="error", selected_solc=None, error=text, error_class=classify_compile_error(cause))
-    record["seconds"] = round(time.monotonic() - started, 3)
-    return record, meta
+        return {"status": "error", "selected_solc": None, "error": text, "error_class": classify_compile_error(text.split("\n[spider] tried:", 1)[0])}, None
+    destination.parent.mkdir(parents=True, exist_ok=True)
+    destination.write_text(json.dumps(graph, indent=2) + "\n", encoding="utf-8")
+    if task["functions"]:
+        samples = function_samples(graph)
+        destination.with_suffix(".functions.jsonl").write_text("".join(json.dumps(sample) + "\n" for sample in samples), encoding="utf-8")
+    meta = graph["graph"]
+    fields = {"status": "ok", "selected_solc": meta["solc_version"], "solc_args": meta["solc_args"], "nodes": len(graph["nodes"]), "edges": len(graph["links"])}
+    return fields, {key: meta[key] for key in ("node_types", "edge_types", *_TOOL_KEYS)}
+
+
+def _serve(connection: Connection) -> None:
+    if hasattr(os, "setsid"):
+        os.setsid()  # one process group per worker, so a timeout also stops its solc child
+    while (task := connection.recv()) is not None:
+        connection.send(_extract_one(task))
+
+
+class _Worker:
+    def __init__(self, context: Any) -> None:
+        self.connection, child = context.Pipe()
+        self.process = context.Process(target=_serve, args=(child,), daemon=True)
+        self.process.start()
+        child.close()
+        self.task: dict[str, Any] | None = None
+        self.started = 0.0
+        self.served = 0
+
+    def submit(self, task: dict[str, Any]) -> None:
+        self.task, self.started, self.served = task, time.monotonic(), self.served + 1
+        self.connection.send(task)
+
+    def stop(self, kill: bool = False) -> None:
+        if kill:
+            try:
+                if hasattr(os, "killpg"):
+                    os.killpg(self.process.pid, signal.SIGKILL)
+                else:
+                    self.process.kill()
+            except (ProcessLookupError, PermissionError):
+                pass
+        else:
+            try:
+                self.connection.send(None)
+            except (BrokenPipeError, OSError):
+                pass
+        self.process.join(timeout=None if kill else 5)
+        if self.process.is_alive():
+            self.process.kill()
+            self.process.join()
+        self.connection.close()
+
+
+def _run_pool(tasks: list[dict[str, Any]], workers: int, timeout: float | None):
+    """Yield (task, fields, meta) as extractions finish; a hung or crashed worker is replaced."""
+    methods = multiprocessing.get_all_start_methods()
+    context = multiprocessing.get_context("fork" if "fork" in methods else "spawn")
+    if context.get_start_method() == "fork":
+        import spider.extract  # noqa: F401  (import Slither once; forked workers inherit it)
+    pending = list(reversed(tasks))
+    pool = [_Worker(context) for _ in range(min(workers, len(tasks)))]
+    try:
+        for worker in pool:
+            if pending:
+                worker.submit(pending.pop())
+        while any(worker.task for worker in pool):
+            busy = [worker for worker in pool if worker.task]
+            wait_for = None
+            if timeout is not None:
+                wait_for = max(0.0, min(worker.started + timeout for worker in busy) - time.monotonic())
+            ready = set(wait([worker.connection for worker in busy], wait_for))
+            now = time.monotonic()
+            for index, worker in enumerate(pool):
+                if worker.task is None:
+                    continue
+                task, replace = worker.task, False
+                if worker.connection in ready:
+                    try:
+                        fields, meta = worker.connection.recv()
+                    except (EOFError, OSError):
+                        fields, meta, replace = {"status": "error", "selected_solc": None, "error": f"worker exited with code {worker.process.exitcode}", "error_class": "crash"}, None, True
+                elif timeout is not None and now - worker.started >= timeout:
+                    fields, meta, replace = {"status": "error", "selected_solc": None, "error": f"TimeoutExpired: extraction exceeded {timeout} seconds", "error_class": "timeout"}, None, True
+                else:
+                    continue
+                fields["seconds"] = round(now - worker.started, 3)
+                worker.task = None
+                yield task, fields, meta
+                if replace or worker.served >= _TASKS_PER_WORKER:
+                    worker.stop(kill=replace)
+                    worker = pool[index] = _Worker(context)
+                if pending:
+                    worker.submit(pending.pop())
+    finally:
+        for worker in pool:
+            worker.stop(kill=worker.task is not None)
 
 
 def _write_function_corpus(output: Path, records: list[dict[str, Any]]) -> None:
@@ -78,7 +156,7 @@ def main() -> None:
     parser.add_argument("--solc-remap", action="append", help="Solidity import remapping; repeat for multiple remappings")
     parser.add_argument("--timeout", type=float, help="Optional per-file extraction timeout in seconds")
     parser.add_argument("--functions", action="store_true", help="Also write functions.jsonl (one function-level CPG sample per line) and type vocabularies")
-    parser.add_argument("--workers", type=int, default=os.cpu_count() or 1, help="Parallel extraction processes (default: CPU count)")
+    parser.add_argument("--workers", type=int, default=os.cpu_count() or 1, help="Parallel worker processes (default: CPU count)")
     args = parser.parse_args()
     if args.workers < 1:
         parser.error("--workers must be positive")
@@ -89,18 +167,30 @@ def main() -> None:
     output.mkdir(parents=True, exist_ok=True)
     files = sorted(dataset.rglob("*.sol"), key=Path.as_posix)
 
-    records: list[dict[str, Any]] = []
+    tasks = [
+        {
+            "source": str(source),
+            "relative": source.relative_to(dataset).as_posix(),
+            "destination": str(output / "graphs" / source.relative_to(dataset).with_suffix(".json")),
+            "solc_version": args.solc_version,
+            "solc_remap": args.solc_remap,
+            "functions": args.functions,
+        }
+        for source in files
+    ]
+    records_by_source: dict[str, dict[str, Any]] = {}
     node_types: set[str] = set()
     edge_types: set[str] = set()
     tool_metadata: dict[str, Any] = {}
-    with ThreadPoolExecutor(max_workers=args.workers) as pool:
-        for record, meta in pool.map(lambda source: _extract_one(source, dataset, output, args), files):
-            records.append(record)
-            print(f"{record['status']:5} {record['source']}", flush=True)
-            if meta is not None:
-                node_types.update(meta["node_types"])
-                edge_types.update(meta["edge_types"])
-                tool_metadata = {key: meta[key] for key in _TOOL_KEYS}
+    for task, fields, meta in _run_pool(tasks, args.workers, args.timeout):
+        record = {"source": task["relative"], "pragma": pragma_from(Path(task["source"])), "requested_solc": args.solc_version or "auto", **fields}
+        records_by_source[task["relative"]] = record
+        print(f"{record['status']:5} {record['source']}", flush=True)
+        if meta is not None:
+            node_types.update(meta["node_types"])
+            edge_types.update(meta["edge_types"])
+            tool_metadata = {key: meta[key] for key in _TOOL_KEYS}
+    records = [records_by_source[task["relative"]] for task in tasks]
 
     if args.functions:
         _write_function_corpus(output, records)

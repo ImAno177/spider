@@ -415,51 +415,50 @@ def _attach_source_manifest(data: dict[str, Any], sources: dict[str, bytes]) -> 
     data["graph"]["source_mapping_coverage"] = dict(Counter(node.get("source_mapping_status", "missing") for node in data["nodes"]))
 
 
+_STABLE_JSON = json.JSONEncoder(sort_keys=True, separators=(",", ":"), ensure_ascii=True).encode
+
+
 def _canonicalize_graph(data: dict[str, Any]) -> None:
     """Make serialized node IDs/order independent of Slither set iteration."""
     nodes = data["nodes"]
     links = data["links"]
-    by_id = {node["id"]: node for node in nodes}
+    sha256 = hashlib.sha256
 
-    def stable_node_payload(node: dict[str, Any]) -> str:
-        # `file` is an absolute host path; file_id + exact byte anchor carry the
-        # same ordering information without making workspace location a key.
-        payload = {key: value for key, value in node.items() if key not in {"id", "order", "file"}}
-        return json.dumps(payload, sort_keys=True, separators=(",", ":"), ensure_ascii=True)
-
-    base = {node_id: stable_node_payload(node) for node_id, node in by_id.items()}
-    colors = {node_id: hashlib.sha256(payload.encode("utf-8")).hexdigest() for node_id, payload in base.items()}
-    edge_attrs = [
-        json.dumps({key: value for key, value in edge.items() if key not in {"source", "target", "callsite"}}, sort_keys=True, separators=(",", ":"), ensure_ascii=True)
-        for edge in links
-    ]
+    # `file` is an absolute host path; file_id + exact byte anchor carry the
+    # same ordering information without making workspace location a key.
+    base = {node["id"]: _STABLE_JSON({key: value for key, value in node.items() if key not in {"id", "order", "file"}}) + "\n" for node in nodes}
+    colors = {node_id: sha256(payload[:-1].encode("utf-8")).hexdigest() for node_id, payload in base.items()}
+    # Weisfeiler-Lehman refinement over (direction, edge attributes, neighbor, callsite).
+    incident: dict[str, list[tuple[str, str, str | None]]] = {node_id: [] for node_id in base}
+    for edge in links:
+        attrs = _STABLE_JSON({key: value for key, value in edge.items() if key not in {"source", "target", "callsite"}})
+        callsite = edge.get("callsite")
+        incident[edge["source"]].append((f"O|{attrs}|", edge["target"], callsite))
+        incident[edge["target"]].append((f"I|{attrs}|", edge["source"], callsite))
     for _ in range(8):
-        incident: dict[str, list[str]] = {node_id: [] for node_id in by_id}
-        for edge, attrs in zip(links, edge_attrs):
-            callsite = colors.get(edge.get("callsite"), "")
-            incident[edge["source"]].append(f"O|{attrs}|{colors[edge['target']]}|{callsite}")
-            incident[edge["target"]].append(f"I|{attrs}|{colors[edge['source']]}|{callsite}")
+        get = colors.get
         updated = {
-            node_id: hashlib.sha256(
-                (base[node_id] + "\n" + "\n".join(sorted(incident[node_id]))).encode("utf-8")
+            node_id: sha256(
+                (base[node_id] + "\n".join(sorted([f"{prefix}{colors[neighbor]}|{get(callsite, '')}" for prefix, neighbor, callsite in entries]))).encode("utf-8")
             ).hexdigest()
-            for node_id in by_id
+            for node_id, entries in incident.items()
         }
         if updated == colors:
             break
         colors = updated
 
-    ordered = sorted(
-        nodes,
-        key=lambda node: (
-            node.get("file_id") if isinstance(node.get("file_id"), int) else -1,
-            node.get("byte_start") if isinstance(node.get("byte_start"), int) else -1,
-            node.get("byte_end") if isinstance(node.get("byte_end"), int) else -1,
+    def rank(node: dict[str, Any]) -> tuple[Any, ...]:
+        file_id, byte_start, byte_end = node.get("file_id"), node.get("byte_start"), node.get("byte_end")
+        return (
+            file_id if isinstance(file_id, int) else -1,
+            byte_start if isinstance(byte_start, int) else -1,
+            byte_end if isinstance(byte_end, int) else -1,
             node["label"],
             colors[node["id"]],
             base[node["id"]],
-        ),
-    )
+        )
+
+    ordered = sorted(nodes, key=rank)
     counters: Counter[str] = Counter()
     remap: dict[str, str] = {}
     for order, node in enumerate(ordered):
@@ -474,7 +473,7 @@ def _canonicalize_graph(data: dict[str, Any]) -> None:
         edge["target"] = remap[edge["target"]]
         if edge.get("callsite") in remap:
             edge["callsite"] = remap[edge["callsite"]]
-    links.sort(key=lambda edge: json.dumps(edge, sort_keys=True, separators=(",", ":"), ensure_ascii=True))
+    links.sort(key=_STABLE_JSON)
     data["nodes"] = ordered
 
 
