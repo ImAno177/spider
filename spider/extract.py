@@ -2,9 +2,14 @@
 
 from __future__ import annotations
 
+import logging
 import os
 import posixpath
 import re
+import threading
+import traceback
+from contextlib import contextmanager
+from contextvars import ContextVar
 from pathlib import Path
 from typing import Any
 
@@ -14,6 +19,7 @@ from crytic_compile.compiler.compiler import CompilerVersion
 from crytic_compile.platform import solc_standard_json as _standard_json
 from crytic_compile.platform.solc_standard_json import SolcStandardJson
 from slither.core.declarations import contract as _slither_contract
+from slither.core.declarations import function as _slither_function
 from slither.core.declarations import function_top_level as _slither_function_top_level
 from slither.core.expressions import literal as _slither_literal
 from slither.core.solidity_types import ElementaryType
@@ -22,10 +28,14 @@ from slither.core.solidity_types.elementary_type import Fixed, Int, Ufixed, Uint
 from slither.exceptions import SlitherException
 from slither.slither import Slither
 from slither.slithir import convert as _slither_convert
-from slither.slithir.operations import Assignment, HighLevelCall
+from slither.slithir.operations import Assignment, Binary, HighLevelCall
 from slither.slithir.variables import TupleVariable
 from slither.solc_parsing import slither_compilation_unit_solc as _slither_compilation_unit_solc
+from slither.solc_parsing.declarations import contract as _slither_contract_solc
+from slither.solc_parsing.exceptions import VariableNotFound as _SlitherVariableNotFound
+from slither.solc_parsing.expressions import expression_parsing as _slither_expression_parsing
 from slither.visitors.expression.constants_folding import ConstantFolding as _slither_constant_folding
+from slither.visitors.expression.constants_folding import NotConstant as _SlitherNotConstant
 from slither.visitors.slithir import expression_to_slithir as _slither_expression
 
 from ._builder import build_graph as _build_graph
@@ -36,6 +46,7 @@ from .solc import SolcUnavailable, installed_solc_versions, pragma_conflict, sol
 
 __all__ = ["DOT_REPRESENTATIONS", "ExtractError", "extract", "to_dot"]
 
+_INCOMPLETE_MARKER = "[spider] strict: Slither analysis is incomplete"
 _SOURCE_ERRORS = frozenset({"constructor_lparen", "pragma_mismatch", "parser", "undeclared"})
 
 
@@ -371,6 +382,216 @@ class _SelectedSolcStandardJson(SolcStandardJson):
         executable = CompilerVersion(compiler=solc, version=unit.compiler_version.version, optimized=unit.compiler_version.optimized)
         output = _standard_json.run_solc_standard_json(self.to_dict(), executable, solc_disable_warnings=kwargs.get("solc_disable_warnings", False), working_dir=working_dir)
         _standard_json.parse_standard_json_output(output, unit, solc_working_dir=working_dir)
+# Before solc 0.5.5 an array length literal has a null type string. Slither
+# 0.11.5 then types compact-AST number literals as ``string`` (it compares
+# ``"int_const"`` against the prefix ``"int_const "``) and legacy-AST hex number
+# literals likewise, so folding ``uint[20+1]`` raises an empty ``NotConstant``.
+# Type such literals as uint256, as solc does. Open upstream PR
+# crytic/slither#3169 types them the same way; remove this shim once a release
+# includes it (unfixed in Slither master 6010f36).
+_parse_expression = _slither_expression_parsing.parse_expression
+
+
+def _untyped_number_literal(expression: dict[str, Any]) -> bool:
+    if "nodeType" in expression:
+        return expression.get("kind") == "number" and (expression.get("typeDescriptions") or {}).get("typeString") is None
+    attributes = expression.get("attributes") or {}
+    return attributes.get("token") == "number" and attributes.get("type") is None
+
+
+def _parse_expression_with_number_literals(expression: dict[str, Any], caller_context: Any) -> Any:
+    result = _parse_expression(expression, caller_context)
+    if (
+        isinstance(result, _slither_literal.Literal)
+        and expression.get("nodeType", expression.get("name")) == "Literal"
+        and str(result.type) == "string"
+        and _untyped_number_literal(expression)
+    ):
+        result._type = ElementaryType("uint256")
+    return result
+
+
+_slither_expression_parsing.parse_expression = _parse_expression_with_number_literals
+
+# Slither raises ``NotConstant`` without a message when an array length does
+# not fold; name the expression and its source so the failure is actionable.
+_array_type_init = _slither_array_type.ArrayType.__init__
+
+
+def _array_type_init_with_context(array_type: Any, element_type: Any, length: Any) -> None:
+    try:
+        _array_type_init(array_type, element_type, length)
+    except _SlitherNotConstant as error:
+        if str(error):
+            raise
+        mapping = getattr(length, "source_mapping", None)
+        where = f" at {mapping}" if mapping else ""
+        raise _SlitherNotConstant(f"array length `{length}` is not a compile-time constant{where}") from error
+
+
+_slither_array_type.ArrayType.__init__ = _array_type_init_with_context
+
+# Slither 0.11.5 lowers ``array.push(value)`` into length/index/assignment
+# operations but drops the call's result, which solc < 0.6 defines as the new
+# length. A use such as ``array.push(x).sub(1)`` then reads an untyped
+# temporary, using-for lookup fails, and the whole function loses its SlithIR
+# ("Impossible to generate IR ... 'NoneType' object has no attribute
+# 'parameters'"). Bind the result to the new length only when the same
+# expression reads it, so unused results keep the upstream operations. This is
+# crytic/slither#1793; open PR crytic/slither#3169 forwards the new length to
+# later uses instead. Remove once a release fixes it (unfixed in Slither master
+# 6010f36).
+_propagate_and_convert = _slither_convert.propagate_type_and_convert_call
+_convert_to_push = _slither_convert.convert_to_push
+_pending_reads = threading.local()
+
+
+def _propagate_and_convert_with_reads(result: list[Any], node: Any) -> list[Any]:
+    stack = _pending_reads.__dict__.setdefault("stack", [])
+    try:
+        reads = {id(variable) for operation in result for variable in (operation.read or [])}
+    except Exception:  # noqa: BLE001 - without read sets the upstream lowering is kept
+        reads = set()
+    stack.append(reads)
+    try:
+        return _propagate_and_convert(result, node)
+    finally:
+        stack.pop()
+
+
+def _convert_to_push_with_length(ir: Any, node: Any) -> list[Any]:
+    operations = _convert_to_push(ir, node)
+    stack = _pending_reads.__dict__.get("stack")
+    lvalue = ir.lvalue
+    if ir.arguments and lvalue is not None and stack and id(lvalue) in stack[-1]:
+        new_length = next(operation.lvalue for operation in operations if isinstance(operation, Binary))
+        uint256 = ElementaryType("uint256")
+        lvalue.set_type(uint256)
+        result = Assignment(lvalue, new_length, uint256)
+        result.set_expression(ir.expression)
+        result.set_node(ir.node)
+        operations.append(result)
+    return operations
+
+
+_slither_convert.propagate_type_and_convert_call = _propagate_and_convert_with_reads
+_slither_convert.convert_to_push = _convert_to_push_with_length
+
+
+# Slither 0.11.5 analyzes constant state variables before it registers the
+# contract's functions, so a pre-0.5 constant initialized by a call such as
+# ``10 ** uint256(decimals())`` raises ``VariableNotFound``. Slither logs it,
+# but the declaration is already marked analyzed and its initializer is never
+# parsed again. Leave such a constant for the regular state-variable pass,
+# which runs after functions are known and still logs a real failure. No
+# upstream issue or PR found; remove once upstream retries the deferred
+# initializer (unfixed in Slither master 6010f36).
+
+
+def _analyze_constant_state_variables_deferring_calls(contract_parser: Any) -> None:
+    for variable_parser in contract_parser._variables_parser:
+        if variable_parser.underlying_variable.is_constant:
+            try:
+                variable_parser.analyze(contract_parser)
+            except (_SlitherVariableNotFound, KeyError):
+                variable_parser._was_analyzed = False
+
+
+_slither_contract_solc.ContractSolc.analyze_constant_state_variables = _analyze_constant_state_variables_deferring_calls
+
+
+# Slither logs some analysis failures and continues: a function whose SlithIR
+# cannot be generated keeps no operations. Record those functions and every
+# Slither ERROR record of the current extraction attempt so the graph can say
+# it is incomplete. Collectors are per context, and the log handler accepts only
+# records from the attempt's own thread.
+_incomplete_collector: ContextVar[list[str] | None] = ContextVar("spider_incomplete_functions", default=None)
+_generate_slithir = _slither_function.Function.generate_slithir_and_analyze
+
+
+def _generate_slithir_recording_failures(function: Any) -> None:
+    try:
+        _generate_slithir(function)
+    except AttributeError:
+        collector = _incomplete_collector.get()
+        if collector is not None:
+            contract = getattr(function, "contract", None)
+            collector.append(f"{contract.name}.{function.full_name}" if contract is not None else function.full_name)
+        raise
+
+
+_slither_function.Function.generate_slithir_and_analyze = _generate_slithir_recording_failures
+
+
+class _ErrorRecords(logging.Handler):
+    def __init__(self) -> None:
+        super().__init__(logging.ERROR)
+        self.thread = threading.get_ident()
+        self.records: list[tuple[str, str]] = []
+
+    def emit(self, record: logging.LogRecord) -> None:
+        if record.thread == self.thread:
+            try:
+                message = record.getMessage()
+            except Exception:  # noqa: BLE001 - a malformed record must not break extraction
+                message = str(record.msg)
+            self.records.append((record.name, message.strip()))
+
+
+@contextmanager
+def _slither_diagnostics():
+    handler = _ErrorRecords()
+    incomplete: list[str] = []
+    token = _incomplete_collector.set(incomplete)
+    root = logging.getLogger()
+    root.addHandler(handler)
+    try:
+        yield handler.records, incomplete
+    finally:
+        root.removeHandler(handler)
+        _incomplete_collector.reset(token)
+
+
+def _path_spellings(compiled: Slither, path: Path, scratch_target: str | None) -> tuple[re.Pattern[str], dict[str, str]] | None:
+    """Match every spelling Slither uses for a source unit (absolute, used, relative, short)."""
+    replacements: dict[str, str] = {}
+    for filename in compiled.crytic_compile.filenames:
+        absolute = Path(filename.absolute)
+        canonical = _canonical_path(path if scratch_target and absolute == Path(scratch_target) else absolute)
+        for spelling in (filename.absolute, filename.used, filename.relative, filename.short):
+            if spelling:
+                replacements.setdefault(str(spelling), canonical)
+    if not replacements:
+        return None
+    alternatives = "|".join(re.escape(spelling) for spelling in sorted(replacements, key=lambda item: (-len(item), item)))
+    return re.compile(rf"(?<![\w./-])(?:{alternatives})(?![\w/-])"), replacements
+
+
+def _slither_error_metadata(records: list[tuple[str, str]], compiled: Slither, path: Path, scratch_target: str | None) -> list[dict[str, str]]:
+    spellings = _path_spellings(compiled, path, scratch_target) if records else None
+    entries = []
+    for logger_name, message in records:
+        if spellings is not None:
+            pattern, replacements = spellings
+            message = pattern.sub(lambda match: replacements[match.group(0)], message)
+        entries.append({"logger": logger_name, "message": message})
+    return sorted(entries, key=lambda entry: (entry["logger"], entry["message"]))
+
+
+def _error_text(error: BaseException | None) -> str:
+    """Render an attempt failure with its type, even when ``str(error)`` is empty."""
+    if error is None:
+        return "No solc candidate was attempted"
+    name = type(error).__name__
+    text = str(error).strip()
+    if text:
+        return f"{name}: {text}"
+    frames = traceback.extract_tb(error.__traceback__)
+    if not frames:
+        return f"{name} (no message)"
+    frame = frames[-1]
+    location = frame.filename.replace("\\", "/").rsplit("site-packages/", 1)[-1]
+    return f"{name} (no message) raised at {location}:{frame.lineno} in {frame.name}"
 
 
 def _project_compilation(
@@ -466,6 +687,7 @@ def extract(
     max_solc_tries: int | None = None,
     auto_install_solc: bool = False,
     auto_remap: bool = False,
+    strict: bool = False,
     timeout: float | None = None,
 ) -> dict[str, Any]:
     """Return one CPG for a Solidity entry file or plain project directory.
@@ -479,7 +701,9 @@ def extract(
     (seconds), extraction runs in a child process that is killed, together with
     its `solc`, when the limit expires; `ExtractError` is raised. `auto_remap`
     adds remappings from project remapping files and from unambiguous local
-    matches for unresolved imports; explicit `solc_remaps` win.
+    matches for unresolved imports; explicit `solc_remaps` win. With `strict`, a
+    graph for which Slither logged an error or could not generate SlithIR for
+    some function raises `ExtractError` (class `incomplete`) instead.
     """
     if max_solc_tries is not None and max_solc_tries < 1:
         raise ValueError("max_solc_tries must be positive")
@@ -489,7 +713,7 @@ def extract(
             raise ValueError("timeout must be positive")
         from .batch import extract_with_timeout
 
-        options = {"solc_version": solc_version, "first_section": first_section, "max_solc_tries": max_solc_tries, "auto_install_solc": auto_install_solc, "auto_remap": auto_remap}
+        options = {"solc_version": solc_version, "first_section": first_section, "max_solc_tries": max_solc_tries, "auto_install_solc": auto_install_solc, "auto_remap": auto_remap, "strict": strict}
         return extract_with_timeout(path, solc_remaps, options, timeout)
     path = Path(path).resolve()
     project_input = path.is_dir()
@@ -529,18 +753,17 @@ def extract(
     for selected_solc, solc in candidates[:max_tries]:
         for solc_args in _solc_attempts(selected_solc):
             try:
-                if project_input:
-                    compiled = _project_compilation(path, source_files, solc, solc_args, solc_remaps, truncated)
-                elif truncated:
-                    compiled = _section_compilation(path, truncated[path], solc, solc_args, solc_remaps)
-                else:
-                    compiled = Slither(target, solc_remaps=solc_remaps, solc=str(solc), solc_args=solc_args, **options)
+                with _slither_diagnostics() as (error_records, incomplete):
+                    if project_input:
+                        compiled = _project_compilation(path, source_files, solc, solc_args, solc_remaps, truncated)
+                    elif truncated:
+                        compiled = _section_compilation(path, truncated[path], solc, solc_args, solc_remaps)
+                    else:
+                        compiled = Slither(target, solc_remaps=solc_remaps, solc=str(solc), solc_args=solc_args, **options)
                 if not compiled.contracts:
                     raise RuntimeError("No contracts were found")
                 graph = _build_graph(compiled, path, sources, source_files, selected_solc, solc_args, project_input)
-                graph["graph"]["omitted_sections"] = omitted
-                graph["graph"]["solc_remappings"] = remap_metadata
-                return graph
+                slither_errors = _slither_error_metadata(error_records, compiled, path, None)
             except (Exception, SystemExit) as error:
                 first_error = first_error or error
                 error_class = classify_compile_error(str(error))
@@ -548,12 +771,27 @@ def extract(
                 if error_class == "missing_import" or error_class in _SOURCE_ERRORS:
                     # Optimizer/IR flags only help code generation failures.
                     break
+            else:
+                meta = graph["graph"]
+                meta["omitted_sections"] = omitted
+                meta["solc_remappings"] = remap_metadata
+                meta["slither_errors"] = slither_errors
+                meta["incomplete_functions"] = sorted(set(incomplete))
+                if strict and (slither_errors or incomplete):
+                    attempt_log.append((selected_solc, solc_args, "incomplete"))
+                    details = "; ".join([*meta["incomplete_functions"], *(f"{entry['logger']}: {entry['message']}" for entry in slither_errors)])
+                    raise ExtractError(
+                        f"{_INCOMPLETE_MARKER}: {len(slither_errors)} Slither error(s), "
+                        f"{len(meta['incomplete_functions'])} function(s) without SlithIR: {details}",
+                        attempt_log,
+                    )
+                return graph
         if attempt_log and attempt_log[-1][2] == "missing_import":
             break
     # The first candidate is the most pragma-compatible compiler, so its
     # diagnostic is the real cause; later attempts mostly report mismatches.
     tried = "; ".join(f"{version}/{args}/{cls}" for version, args, cls in attempt_log)
-    message = f"{first_error or 'No solc candidate was attempted'}\n[spider] tried: {tried}"
+    message = f"{_error_text(first_error)}\n[spider] tried: {tried}"
     if len(candidates) > max_tries and not (attempt_log and attempt_log[-1][2] == "missing_import"):
         message += f"\n[spider] stopped after {max_tries} of {len(candidates)} candidate compilers; raise --max-solc-tries to try more"
     raise ExtractError(message, attempt_log) from first_error

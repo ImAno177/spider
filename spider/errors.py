@@ -8,12 +8,15 @@ _EXCERPT = re.compile(r"\s*\d*\s*\|")
 
 
 def classify_compile_error(text: str | None) -> str:
-    """Return the first matching compile-error class, or other."""
+    """Return the first matching failure class (compiler or strict-mode ``incomplete``), or other."""
     if not text:
         return "other"
     # Drop the source excerpts solc >=0.6 prints (`276 |     code`): identifiers
     # such as `timeout` or `expected` in the user's code must not pick a class.
     lowered = "\n".join(line for line in text.lower().splitlines() if not _EXCERPT.match(line))
+    # Strict mode embeds Slither's own messages; their words must not pick a class.
+    if "[spider] strict: slither analysis is incomplete" in lowered:
+        return "incomplete"
     if "timeoutexpired" in lowered:
         return "timeout"
     if "expected identifier" in lowered and ("lparen" in lowered or "constructor" in lowered):

@@ -39,6 +39,7 @@ def _extract_one(task: dict[str, Any]) -> tuple[dict[str, Any], dict[str, Any] |
             max_solc_tries=task["max_solc_tries"],
             auto_install_solc=task["auto_install_solc"],
             auto_remap=task["auto_remap"],
+            strict=task["strict"],
         )
     except Exception as error:
         text = f"{type(error).__name__}: {error}"
@@ -52,6 +53,9 @@ def _extract_one(task: dict[str, Any]) -> tuple[dict[str, Any], dict[str, Any] |
     fields = {"status": "ok", "selected_solc": meta["solc_version"], "solc_args": meta["solc_args"], "nodes": len(graph["nodes"]), "edges": len(graph["links"])}
     if meta["omitted_sections"]:
         fields["omitted_sections"] = len(meta["omitted_sections"])
+    for key in ("slither_errors", "incomplete_functions"):
+        if meta[key]:
+            fields[key] = len(meta[key])
     return fields, {key: meta[key] for key in ("node_types", "edge_types", *_TOOL_KEYS)}
 
 
@@ -270,6 +274,7 @@ def main() -> None:
     parser.add_argument("--functions", action="store_true", help="Also write functions.jsonl (one function-level CPG sample per line) and type vocabularies")
     parser.add_argument("--first-section", action="store_true", help="Compile only the first pragma section of a source whose pragmas no installed solc satisfies together; record the rest as omitted_sections")
     parser.add_argument("--max-solc-tries", type=int, metavar="N", help="Try at most N distinct solc versions (default: SPIDER_MAX_SOLC_TRIES or 8)")
+    parser.add_argument("--strict", action="store_true", help="Record a source as an incomplete error when Slither logged errors or skipped a function's SlithIR")
     parser.add_argument("--workers", type=int, default=os.cpu_count() or 1, help="Parallel worker processes (default: CPU count)")
     parser.add_argument("--auto-install-solc", action="store_true", help="Install the newest solc release satisfying each pragma through solc-select when none is installed")
     parser.add_argument("--preflight", action="store_true", help="Report the compilers the dataset needs, which are installed, and how to install the rest, without compiling")
@@ -311,6 +316,7 @@ def main() -> None:
         "solc_remap": args.solc_remap,
         "auto_remap": args.auto_remap,
         "functions": args.functions,
+        "strict": args.strict,
         "first_section": args.first_section,
         "max_solc_tries": args.max_solc_tries,
         "auto_install_solc": args.auto_install_solc,

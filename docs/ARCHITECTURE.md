@@ -90,6 +90,24 @@ narrow, documented in place, and removable once upstream fixes the issue:
 - Render literals without rebuilding a 5000-entry type-name list per call.
 - Recover the source-unit index for solc 0.4.0-0.4.12, which omits `src` on
   `SourceUnit`; without it every node of those compilers lost its source anchor.
+- Type untyped number literals (array lengths before solc 0.5.5) as `uint256`,
+  so constant arithmetic such as `uint[20+1]` folds to `uint256[21]` instead of
+  raising an empty `NotConstant`; an array length that still does not fold
+  names its expression and source.
+- Bind the result of a pre-0.6 `array.push(value)` to the new length when the
+  same expression reads it, so `eggs.push(x).sub(1)` resolves its using-for
+  call instead of losing the function's SlithIR.
+- Leave a pre-0.5 constant whose initializer calls a function, such as
+  `10 ** uint256(decimals())`, for the regular state-variable pass. Slither's
+  early constant pass runs before functions are registered, logged
+  `Variable not found`, and never parsed the initializer again.
+
+Slither can also log an error and continue, for example when a function's
+SlithIR cannot be generated. Each attempt captures `ERROR` records from its own
+thread and the functions whose IR generation failed; the graph reports them in
+`slither_errors` and `incomplete_functions`, and strict mode rejects the input
+with class `incomplete`. An attempt that fails with an empty exception message
+is reported with its exception type and raising location.
 
 ## Project construction
 

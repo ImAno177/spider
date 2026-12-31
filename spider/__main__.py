@@ -35,6 +35,7 @@ def main() -> None:
     parser.add_argument("--auto-install-solc", action="store_true", help="Install the newest solc release satisfying the pragmas through solc-select when none is installed")
     parser.add_argument("--timeout", type=float, metavar="SECONDS", help="Stop extraction (and its solc) after SECONDS; default: no limit")
     parser.add_argument("--auto-remap", action="store_true", help="Also use project remappings.txt/foundry.toml and unambiguous local dependency matches for unresolved imports")
+    parser.add_argument("--strict", action="store_true", help="Fail instead of writing a graph when Slither logged errors or skipped a function's SlithIR")
     args = parser.parse_args()
     if args.max_solc_tries is not None and args.max_solc_tries < 1:
         parser.error("--max-solc-tries must be positive")
@@ -53,6 +54,7 @@ def main() -> None:
             max_solc_tries=args.max_solc_tries,
             auto_install_solc=args.auto_install_solc,
             auto_remap=args.auto_remap,
+            strict=args.strict,
             timeout=args.timeout,
         )
     except ExtractError as error:

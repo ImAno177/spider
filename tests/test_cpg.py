@@ -1,5 +1,6 @@
 import hashlib
 import importlib
+import logging
 import random
 from copy import deepcopy
 from functools import lru_cache
@@ -13,7 +14,8 @@ from slither.core.solidity_types import ArrayType, ElementaryType
 from spider import extract
 from spider._builder import _operation_anchor
 from spider._graph import GRAPH_FORMAT, _canonicalize_graph, _source_manifest
-from spider.extract import ExtractError, _recover_import_alias, _solidity_import_aliases, to_dot
+from spider.errors import classify_compile_error
+from spider.extract import ExtractError, _error_text, _recover_import_alias, _solidity_import_aliases, to_dot
 from spider.functions import function_samples, type_index
 
 FIXTURES = Path(__file__).parent / "fixtures"
@@ -33,6 +35,8 @@ def checked(graph: dict) -> dict:
     assert all(set(entry) == {"remapping", "origin"} for entry in meta["solc_remappings"])
     assert not any(" object at 0x" in node["name"] for node in nodes)
     assert isinstance(meta["omitted_sections"], list)
+    assert all(set(entry) == {"logger", "message"} for entry in meta["slither_errors"])
+    assert meta["incomplete_functions"] == sorted(set(meta["incomplete_functions"]))
     for node in nodes:
         if node["file"] is None:
             assert node["file_id"] is None
@@ -486,3 +490,76 @@ def test_legacy_solc_keeps_source_anchors() -> None:
 def test_address_balance_read_has_a_stable_type() -> None:
     names = {node["name"] for node in cpg("AddressBalance.sol")["nodes"] if node["label"] == "BINARY_OPERATION"}
     assert names == {"TMP_0(uint256) = REF_0 - reserved"}
+
+
+def test_array_length_constant_arithmetic_is_folded() -> None:
+    graph = cpg("ArrayLengthArithmetic.sol")
+    assert graph["graph"]["solc_version"] == "0.4.25"
+    assert [(node["name"], node["solidity_type"]) for node in graph["nodes"] if node["label"] == "STATE_VARIABLE"] == [("rules", "uint256[21]")]
+    assert graph["graph"]["slither_errors"] == [] and graph["graph"]["incomplete_functions"] == []
+
+
+def test_unfoldable_array_length_failure_names_the_expression(monkeypatch) -> None:
+    # Without the literal-type shim, Slither cannot fold the length; the error must still say why.
+    monkeypatch.setattr(extract_module._slither_expression_parsing, "parse_expression", extract_module._parse_expression)
+    with pytest.raises(ExtractError) as raised:
+        extract(FIXTURES / "ArrayLengthArithmetic.sol")
+    message = str(raised.value)
+    assert message.startswith("NotConstant: array length `20 + 1` is not a compile-time constant at ")
+    assert "ArrayLengthArithmetic.sol#4" in message.splitlines()[0]
+
+
+def test_error_text_names_exceptions_without_message() -> None:
+    try:
+        raise RuntimeError()
+    except RuntimeError as error:
+        text = _error_text(error)
+    assert text.startswith("RuntimeError (no message) raised at ") and "test_error_text_names_exceptions_without_message" in text
+    assert _error_text(ValueError("bad length")) == "ValueError: bad length"
+
+
+def test_push_result_feeds_using_for_call() -> None:
+    graph = cpg("PushResult.sol")
+    assert graph["graph"]["slither_errors"] == [] and graph["graph"]["incomplete_functions"] == []
+    nodes = {node["id"]: node for node in graph["nodes"]}
+    push_nodes = [node for node in graph["nodes"] if node.get("function_name") == "push" and node.get("contract_name") == "EggStorage"]
+    calls = [node for node in push_nodes if node["label"] == "CALL"]
+    assert [node["name"].split(", arguments")[0] for node in calls] == ["TMP_3(uint256) = LIBRARY_CALL, dest:SafeMath, function:SafeMath.sub(uint256,uint256)"]
+    (result,) = [node for node in push_nodes if node["label"] == "ASSIGNMENT" and node["name"] == "TMP_2(uint256) := TMP_5(uint256)"]
+    assert {(edge["label"], nodes[edge["source"]]["name"]) for edge in graph["links"] if edge["target"] == result["id"] and edge["label"] == "REACHING_DEF"} == {("REACHING_DEF", "TMP_5(uint256) = TMP_4 + 1")}
+    assert any(edge["label"] == "REACHING_DEF" and edge["source"] == result["id"] and edge["target"] == calls[0]["id"] for edge in graph["links"])
+    assert any(edge["label"] == "LIBRARY_CALL" and edge["source"] == calls[0]["id"] and nodes[edge["target"]]["name"] == "sub(uint256,uint256)" for edge in graph["links"])
+
+
+def test_slither_ir_failure_is_reported_and_strict_rejects_it(monkeypatch) -> None:
+    # Restore Slither's push lowering to reproduce its logged-and-skipped IR failure.
+    monkeypatch.setattr(extract_module._slither_convert, "convert_to_push", extract_module._convert_to_push)
+    handlers = list(logging.getLogger().handlers)
+    graph = checked(extract(FIXTURES / "PushResult.sol"))
+    assert logging.getLogger().handlers == handlers
+    meta = graph["graph"]
+    assert meta["incomplete_functions"] == ["EggStorage.push(uint256[2],uint8)"]
+    source = meta["source_files"][0]["path"]
+    assert meta["slither_errors"] == [
+        {
+            "logger": "ContractSolcParsing",
+            "message": f"Impossible to generate IR for EggStorage.push ({source}#19-22):\n 'NoneType' object has no attribute 'parameters'",
+        }
+    ]
+    assert not [node for node in graph["nodes"] if node["label"] == "CALL" and node.get("function_name") == "push"]
+    with pytest.raises(ExtractError) as raised:
+        extract(FIXTURES / "PushResult.sol", strict=True)
+    assert raised.value.attempts[-1] == ("0.4.25", "", "incomplete")
+    assert classify_compile_error(str(raised.value)) == "incomplete"
+    assert "EggStorage.push(uint256[2],uint8)" in str(raised.value)
+
+
+def test_constant_initializer_calling_a_function_is_parsed() -> None:
+    graph = cpg("ConstantCallInitializer.sol")
+    assert graph["graph"]["slither_errors"] == [] and graph["graph"]["incomplete_functions"] == []
+    nodes = {node["id"]: node for node in graph["nodes"]}
+    initializer = [node for node in graph["nodes"] if node.get("contract_name") == "Token" and node.get("function_name") == "slitherConstructorConstantVariables"]
+    assert {node["label"] for node in initializer} >= {"STATE_INITIALIZER", "CALL", "ASSIGNMENT"}
+    (call,) = [node for node in initializer if node["label"] == "CALL"]
+    assert any(edge["label"] == "INTERNAL_CALL" and edge["source"] == call["id"] and nodes[edge["target"]]["name"] == "decimals()" for edge in graph["links"])
+    assert any(node["label"] == "ASSIGNMENT" and node["name"].startswith("INITIAL_SUPPLY(uint256) := ") for node in initializer)

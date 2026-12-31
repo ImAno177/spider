@@ -1,3 +1,4 @@
+import importlib
 import json
 import shutil
 import subprocess
@@ -7,6 +8,7 @@ from pathlib import Path
 import pytest
 
 from spider import __version__
+from spider.batch import _extract_one
 
 FIXTURES = Path(__file__).parent / "fixtures"
 
@@ -17,7 +19,7 @@ def _run(*args: str, check: bool = True) -> subprocess.CompletedProcess:
 
 def test_cli_writes_graph_and_views(tmp_path: Path) -> None:
     graph_path, calls_dot, xcfg_dot, functions = tmp_path / "bank.json", tmp_path / "calls.dot", tmp_path / "xcfg.dot", tmp_path / "bank.functions.jsonl"
-    _run("spider", str(FIXTURES / "Bank.sol"), str(graph_path), "--solc-version", "0.4.25", "--export", f"calls={calls_dot}", "--export", f"edge:XCFG_CALL={xcfg_dot}", "--functions", str(functions))
+    _run("spider", str(FIXTURES / "Bank.sol"), str(graph_path), "--solc-version", "0.4.25", "--strict", "--export", f"calls={calls_dot}", "--export", f"edge:XCFG_CALL={xcfg_dot}", "--functions", str(functions))
     assert [json.loads(line)["function"] for line in functions.read_text(encoding="utf-8").splitlines()] == ["onlyOwner()", "deposit()", "withdraw(uint256)"]
     assert json.loads(graph_path.read_text(encoding="utf-8"))["graph"]["solc_version"] == "0.4.25"
     assert "LOW_LEVEL_CALL" in calls_dot.read_text(encoding="utf-8")
@@ -155,3 +157,12 @@ def test_api_and_cli_timeout(tmp_path: Path) -> None:
     assert result.returncode == 1 and "TimeoutExpired" in result.stderr and not (tmp_path / "out.json").exists()
     _run("spider", str(source), str(tmp_path / "out.json"), "--timeout", "120")
     assert (tmp_path / "out.json").exists()
+def test_batch_records_incomplete_analysis(tmp_path: Path, monkeypatch) -> None:
+    extract_module = importlib.import_module("spider.extract")
+    monkeypatch.setattr(extract_module._slither_convert, "convert_to_push", extract_module._convert_to_push)
+    task = {"source": str(FIXTURES / "PushResult.sol"), "destination": str(tmp_path / "push.json"), "solc_version": None, "solc_remap": None, "functions": False, "first_section": False, "max_solc_tries": None, "auto_install_solc": False, "auto_remap": False, "strict": False}
+    fields, _ = _extract_one(task)
+    assert (fields["status"], fields["slither_errors"], fields["incomplete_functions"]) == ("ok", 1, 1)
+    fields, meta = _extract_one({**task, "strict": True, "destination": str(tmp_path / "strict.json")})
+    assert (fields["status"], fields["error_class"], meta) == ("error", "incomplete", None)
+    assert not (tmp_path / "strict.json").exists()

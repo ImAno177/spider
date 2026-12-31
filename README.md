@@ -222,8 +222,11 @@ also re-extracts files whose previous record was an error.
 
 Failed inputs remain explicit manifest records with an
 `error_class` (`parser`, `undeclared`, `pragma_mismatch`, `impossible_pragma`,
-`missing_import`, `constructor_lparen`, `timeout`, `crash`, or `other`), and
-`summary.json` counts them.
+`missing_import`, `constructor_lparen`, `timeout`, `crash`, `incomplete`, or
+`other`), and `summary.json` counts them. An `ok` record also carries
+`slither_errors` and `incomplete_functions` counts when Slither logged errors
+or skipped a function's SlithIR; `--strict` records those inputs as
+`incomplete` errors instead.
 
 Check compiler coverage before a long run. `--preflight` compiles nothing and
 needs no output directory. It prints the versions the corpus needs, the
@@ -270,10 +273,12 @@ calls = [(nodes[edge["source"]]["name"], nodes[edge["target"]]["name"]) for edge
 `extract` accepts a file or directory and returns a NetworkX node-link
 dictionary (load it with `networkx.node_link_graph(graph, edges="links")` if you
 use NetworkX); it raises `spider.ExtractError` with the attempt log when no
-compiler succeeds. The keyword-only `first_section` and `max_solc_tries`
-arguments mirror `--first-section` and `--max-solc-tries`. compiler succeeds. Pass `timeout=SECONDS` (or `spider --timeout SECONDS`) to run
-the extraction in a child process that is killed, with its `solc`, when the limit
-expires; it then raises `ExtractError("TimeoutExpired: extraction exceeded N seconds")`.
+compiler succeeds, or, with `strict=True`, when Slither reported incomplete
+analysis. The keyword-only `first_section` and `max_solc_tries` arguments
+mirror `--first-section` and `--max-solc-tries`. Pass `timeout=SECONDS` (or
+`spider --timeout SECONDS`) to run the extraction in a child process that is
+killed, with its `solc`, when the limit expires; it then raises
+`ExtractError("TimeoutExpired: extraction exceeded N seconds")`.
 
 ## Graph output
 
@@ -296,7 +301,9 @@ compilation, extraction, and canonicalization.
 - Runtime callbacks, proxies, and dynamic targets are not inferred without a
   compiler-resolved source target.
 - Compiler, parser, and SlithIR failures stop extraction for the affected input
-  after the retry ladder is exhausted.
+  after the retry ladder is exhausted. Failures that Slither only logs leave a
+  graph whose `slither_errors` or `incomplete_functions` metadata is non-empty;
+  pass `--strict` (or `strict=True`) to reject such graphs.
 
 ## Development
 
