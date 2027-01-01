@@ -240,9 +240,10 @@ spider-batch dataset/ --preflight
 
 ### Compiler selection
 
-Spider tries installed `solc` releases that satisfy every pragma, earliest
-minor family first and newest patch first; sources using `constructor(` try
-0.4.22+ first, and a source without a pragma tries the newest patch of each
+Spider tries installed `solc` releases that satisfy every pragma (quoted
+pragmas such as `pragma solidity "0.5.1";` included): the newest patch of each
+minor family, earliest family first, then each family's oldest patch, then the
+rest; sources using `constructor(` try 0.4.22+ first, and a source without a pragma tries the newest patch of each
 minor family, oldest first. When no installed release satisfies the pragmas, Spider checks
 `solc-select`'s release list before compiling. If a release satisfies them, it
 fails with `pragma_mismatch`, the constraint, the installed versions, and a
