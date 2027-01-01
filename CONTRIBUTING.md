@@ -32,14 +32,6 @@ python -m pip wheel . --no-deps --wheel-dir out/wheels
 If a change affects compiler handling, graph semantics, imports, or
 cross-contract behavior, also run `spider-batch` on a representative corpus.
 
-## Automated issue fixes
-
-`.github/workflows/claude-issue.yml` runs Claude Code on every new issue from a
-user with write access. It pushes a `claude/issue-N` branch, runs the required
-checks, and links a pull request in its tracking comment. Add the `claude`
-label or comment `@claude ...` on the issue to run it again. It needs a
-`CLAUDE_CODE_OAUTH_TOKEN` (from `claude setup-token`) or `ANTHROPIC_API_KEY`
-repository secret and the Claude GitHub App on the repository.
 
 ## Change guidelines
 
