@@ -32,7 +32,6 @@ python -m pip wheel . --no-deps --wheel-dir out/wheels
 If a change affects compiler handling, graph semantics, imports, or
 cross-contract behavior, also run `spider-batch` on a representative corpus.
 
-
 ## Change guidelines
 
 - Add the smallest fixture that reproduces a semantic bug, preferably as an
