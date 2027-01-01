@@ -39,7 +39,7 @@ allowed.
 | `slither_version`, `solc_select_version` | Installed dependency versions. |
 | `solc_version`, `solc_args` | Selected compiler release and arguments. |
 | `solc_remappings` | Import remappings compiled with, in application order: `{"remapping": "[context:]prefix=target", "origin": ...}` with an absolute posix target. `origin` is `cli`, `remappings.txt:<path>`, `foundry.toml:<path>`, or `auto`; explicit entries come first, then file entries in file order, then `auto` entries sorted by prefix. Empty when none. |
-| `compiler_semantic_regime` | Whether the selected release uses checked arithmetic by default. |
+| `compiler_semantic_regime` | Whether the selected release uses checked arithmetic by default: `checked-arithmetic-default`, `unchecked-arithmetic-default`, or `mixed` when merged `sections` compiled on both sides of 0.8. |
 | `node_types`, `edge_types` | Sorted labels present in this graph. |
 | `source_files` | Ordered manifest of compiler-resolved source units. |
 | `source_mapping_coverage` | Counts of `present`, `missing`, and `synthetic` node mappings. |
@@ -49,7 +49,8 @@ allowed.
 | `slither_errors` | Slither `ERROR` log records of the successful attempt as `{"logger", "message"}` objects, sorted by logger then message. Source paths in messages are rewritten to the canonical `source_files` paths. Empty for a fully analyzed input. |
 | `incomplete_functions` | Sorted `Contract.function(signature)` names (bare signature for free functions) whose SlithIR Slither could not generate; such functions keep their CFG but lack operation nodes. Empty for a fully analyzed input. |
 | `learnable_attribute_keys` | Finite feature fields approved by the attribute schema. |
-| `omitted_sections` | Source text not compiled, always a list: empty unless `first_section` dropped later pragma sections of a source whose pragmas no installed compiler satisfies together. Each entry is `{"file", "line_start", "line_end", "pragma"}` with the canonical file path, the 1-based inclusive line range from the section's `pragma solidity` to the line before the next one (or the end of the file), and the section's pragma expression. |
+| `omitted_sections` | Source text not compiled, always a list: empty unless `first_section` dropped later pragma sections of a source whose pragmas no installed compiler satisfies together, or `all_sections` could not compile them. Each entry is `{"file", "line_start", "line_end", "pragma"}` with the canonical file path, the 1-based inclusive line range from the section's `pragma solidity` to the line before the next one (or the end of the file), and the section's pragma expression. |
+| `sections` | Per-section compilation record, always a list: empty unless `all_sections` split the file. Each entry is `{"file", "line_start", "line_end", "pragma", "status", "solc_version", "solc_args", "error_class"}` in source order; `status` is `ok` or `error`, the compiler fields are null for a failed section, and `error_class` is null for a compiled one. The merged graph holds the nodes of every `ok` section with no edges between sections; its top-level `solc_version` and `solc_args` are those of the first compiled section. |
 
 A non-empty `slither_errors` or `incomplete_functions` marks a graph that is
 missing analysis. `extract(..., strict=True)`, `spider --strict`, and

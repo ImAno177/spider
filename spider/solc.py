@@ -6,6 +6,7 @@ import functools
 import os
 import re
 import tempfile
+from collections.abc import Callable
 from pathlib import Path
 
 from solc_select.solc_select import artifact_path, get_available_versions, install_artifacts, installed_versions
@@ -40,8 +41,16 @@ def pragma_matches(source: str) -> list[tuple[int, str]]:
     return [(match.start(), _unquote(source[match.start(1) : match.end(1)])) for match in PRAGMA_RE.finditer(blank_non_code(source))]
 
 
+_ESCAPED_BYTE_RE = re.compile("[\udc80-\udcff]")
+
+
+def decode_source(data: bytes) -> str:
+    """Decode UTF-8 source, replacing each undecodable byte with `?` so byte offsets stay exact."""
+    return _ESCAPED_BYTE_RE.sub("?", data.decode("utf-8", errors="surrogateescape"))
+
+
 def _read(path: str | Path) -> str:
-    return Path(path).read_text(encoding="utf-8", errors="replace")
+    return decode_source(Path(path).read_bytes())
 
 
 def pragma_expressions(path: str | Path) -> list[str]:
@@ -73,6 +82,26 @@ def split_sections(source: str, versions: list[Version]) -> tuple[str, list[tupl
     bounds = [offset for offset, _ in matches[1:]] + [len(source)]
     omitted = [(_line(source, start), _line(source, end - 1), expression) for (_, expression), start, end in zip(matches[1:], bounds, bounds[1:])]
     return source[: matches[1][0]], omitted
+
+
+def _blank(text: str) -> str:
+    # One space per UTF-8 byte keeps every byte offset of the remaining text.
+    return "".join(char if char == "\n" else " " * len(char.encode("utf-8")) for char in text)
+
+
+def section_sources(source: str) -> list[tuple[int, int, str, str]]:
+    """Return `(line_start, line_end, pragma, text)` per pragma section of a multi-unit source.
+
+    The first section runs from the start of the file to the line before the
+    second pragma. Each `text` keeps its own section and blanks every other
+    byte, so compiling it under the original path keeps source anchors exact.
+    """
+    matches = pragma_matches(source)
+    bounds = [0] + [offset for offset, _ in matches[1:]] + [len(source)]
+    return [
+        (_line(source, start), _line(source, end - 1), expression, _blank(source[:start]) + source[start:end] + _blank(source[end:]))
+        for (_, expression), start, end in zip(matches, bounds, bounds[1:])
+    ]
 
 
 def compile_segment(source: str, versions: list[Version]) -> str:
@@ -324,8 +353,19 @@ def solc_candidates(path: str | Path, version: str | None = None, *, auto_instal
             raise SolcUnavailable(f"solc {version} is not installed; run `solc-select install {version}`")
         return [(version, binary)]
     source_files = solidity_sources(path)
+    return _ranked(lambda installed: _pragmas(source_files, installed), auto_install)
+
+
+def section_candidates(section: str, *, auto_install: bool = False) -> list[tuple[str, Path]]:
+    """Return `(version, binary)` pairs for one text from `section_sources`."""
+    scanned = [expression for _, expression in pragma_matches(section)], bool(CONSTRUCTOR_RE.search(blank_non_code(section)))
+    return _ranked(lambda installed: scanned, auto_install)
+
+
+def _ranked(scan: Callable[[list[Version]], tuple[list[str], bool]], auto_install: bool) -> list[tuple[str, Path]]:
+    # `scan` reads the pragmas again after an install: section splitting depends on the installed set.
     installed = installed_solc_versions()
-    expressions, uses_constructor = _pragmas(source_files, installed)
+    expressions, uses_constructor = scan(installed)
     if (problem := diagnose_pragmas(expressions, installed, None)) is not None:
         # Only a pragma installed compilers cannot satisfy pays for the release lookup.
         problem = diagnose_pragmas(expressions, installed, known_releases())
@@ -334,7 +374,7 @@ def solc_candidates(path: str | Path, version: str | None = None, *, auto_instal
         if not (kind == "missing" and release and auto_install and install_solc(release)):
             raise SolcUnavailable(_unavailable_message(expressions, installed, kind, release))
         installed = installed_solc_versions()
-        expressions, uses_constructor = _pragmas(source_files, installed)
+        expressions, uses_constructor = scan(installed)
     selected = expand_candidates(expressions, installed, uses_constructor)
     if not selected:
         constraints = sorted(set(filter(None, expressions)))

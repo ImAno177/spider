@@ -36,6 +36,7 @@ def _extract_one(task: dict[str, Any]) -> tuple[dict[str, Any], dict[str, Any] |
             task["solc_remap"],
             solc_version=task["solc_version"],
             first_section=task["first_section"],
+            all_sections=task.get("all_sections", False),
             max_solc_tries=task["max_solc_tries"],
             auto_install_solc=task["auto_install_solc"],
             auto_remap=task["auto_remap"],
@@ -53,6 +54,8 @@ def _extract_one(task: dict[str, Any]) -> tuple[dict[str, Any], dict[str, Any] |
     fields = {"status": "ok", "selected_solc": meta["solc_version"], "solc_args": meta["solc_args"], "nodes": len(graph["nodes"]), "edges": len(graph["links"])}
     if meta["omitted_sections"]:
         fields["omitted_sections"] = len(meta["omitted_sections"])
+    if meta["sections"]:
+        fields["sections"] = [{key: entry[key] for key in ("line_start", "pragma", "status", "solc_version", "error_class")} for entry in meta["sections"]]
     for key in ("slither_errors", "incomplete_functions"):
         if meta[key]:
             fields[key] = len(meta[key])
@@ -273,6 +276,7 @@ def main() -> None:
     parser.add_argument("--timeout", type=float, default=_DEFAULT_TIMEOUT, help=f"Per-file extraction timeout in seconds (default: {_DEFAULT_TIMEOUT:g}; 0 disables it)")
     parser.add_argument("--functions", action="store_true", help="Also write functions.jsonl (one function-level CPG sample per line) and type vocabularies")
     parser.add_argument("--first-section", action="store_true", help="Compile only the first pragma section of a source whose pragmas no installed solc satisfies together; record the rest as omitted_sections")
+    parser.add_argument("--all-sections", action="store_true", help="Compile each pragma section of such a file with its own solc and merge the section graphs; record failed sections")
     parser.add_argument("--max-solc-tries", type=int, metavar="N", help="Try at most N distinct solc versions (default: SPIDER_MAX_SOLC_TRIES or 8)")
     parser.add_argument("--strict", action="store_true", help="Record a source as an incomplete error when Slither logged errors or skipped a function's SlithIR")
     parser.add_argument("--workers", type=int, default=os.cpu_count() or 1, help="Parallel worker processes (default: CPU count)")
@@ -283,6 +287,8 @@ def main() -> None:
     args = parser.parse_args()
     if args.workers < 1:
         parser.error("--workers must be positive")
+    if args.first_section and args.all_sections:
+        parser.error("--first-section and --all-sections are exclusive")
     if args.max_solc_tries is not None and args.max_solc_tries < 1:
         parser.error("--max-solc-tries must be positive")
     if args.timeout < 0:
@@ -320,6 +326,8 @@ def main() -> None:
         "first_section": args.first_section,
         "max_solc_tries": args.max_solc_tries,
         "auto_install_solc": args.auto_install_solc,
+        # Added only when set, so earlier runs keep their settings fingerprint.
+        **({"all_sections": True} if args.all_sections else {}),
     }
     settings = {
         **common,

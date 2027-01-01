@@ -163,6 +163,10 @@ def test_pragma_sections_and_incomplete_analysis(monkeypatch) -> None:
     graph = checked(extract(main, first_section=True))
     assert [entry["path"] for entry in graph["graph"]["source_files"]] == [main.with_name("Helper.sol").as_posix(), main.as_posix()]
     assert graph["graph"]["omitted_sections"] == [{"file": main.as_posix(), "line_start": 4, "line_end": 7, "pragma": "^0.5.0"}]
+    merged = checked(extract(main.with_name("Mixed.sol"), all_sections=True))
+    assert {node["code"][:12] for node in merged["nodes"] if node["label"] == "CONTRACT"} == {"contract Old", "contract New"} and merged["graph"]["compiler_semantic_regime"] == "mixed"
+    assert [(entry["line_start"], entry["status"], entry["error_class"]) for entry in merged["graph"]["sections"]] == [(1, "ok", None), (4, "ok", None), (6, "error", "undeclared")]
+    assert [entry["line_start"] for entry in merged["graph"]["omitted_sections"]] == [6] and cpg("Bank.sol")["graph"]["sections"] == []
     # Slither's own push lowering drops the call result and skips the function's SlithIR.
     monkeypatch.setattr(extract_module._slither_convert, "convert_to_push", extract_module._convert_to_push)
     meta = checked(extract(FIXTURES / "PushResult.sol"))["graph"]

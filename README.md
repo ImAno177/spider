@@ -116,7 +116,12 @@ a file imports a path that is not next to the entry source. A flattened file
 with repeated compatible pragmas compiles whole. A concatenated dump whose
 pragmas no installed compiler satisfies together fails with a list of every
 pragma; pass `--first-section` to compile only the first pragma section, and
-the dropped sections are listed in the graph's `omitted_sections`.
+the dropped sections are listed in the graph's `omitted_sections`. Or pass
+`--all-sections` (single files only) to compile every section with a compiler
+for its own pragma and merge the section graphs into one; `sections` records
+each section's compiler or error class, and sections that fail are also listed
+in `omitted_sections`. Sections compile independently, so a section that uses
+a contract from another section fails rather than gaining guessed edges.
 
 `--auto-remap` (`extract(..., auto_remap=True)`, also on `spider-batch`) opts
 into local remapping discovery within a bounded project scope: the input
@@ -259,7 +264,8 @@ compiler, and a missing import stops at once. Cap distinct versions with
 (default 8). A total failure reports the first compiler's diagnostic and the
 full attempt log, and says when the cap stopped before other candidates were
 tried. `spider-batch --first-section` passes the option to every file and adds
-an `omitted_sections` count to manifest records that dropped sections.
+an `omitted_sections` count to manifest records that dropped sections;
+`spider-batch --all-sections` also adds each record's per-section `sections`.
 
 ## Python API
 
@@ -275,8 +281,8 @@ calls = [(nodes[edge["source"]]["name"], nodes[edge["target"]]["name"]) for edge
 dictionary (load it with `networkx.node_link_graph(graph, edges="links")` if you
 use NetworkX); it raises `spider.ExtractError` with the attempt log when no
 compiler succeeds, or, with `strict=True`, when Slither reported incomplete
-analysis. The keyword-only `first_section` and `max_solc_tries` arguments
-mirror `--first-section` and `--max-solc-tries`. Pass `timeout=SECONDS` (or
+analysis. The keyword-only `first_section`, `all_sections`, and `max_solc_tries`
+arguments mirror `--first-section`, `--all-sections`, and `--max-solc-tries`. Pass `timeout=SECONDS` (or
 `spider --timeout SECONDS`) to run the extraction in a child process that is
 killed, with its `solc`, when the limit expires; it then raises
 `ExtractError("TimeoutExpired: extraction exceeded N seconds")`.

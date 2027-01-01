@@ -502,6 +502,49 @@ def _canonicalize_graph(data: dict[str, Any]) -> None:
     data["nodes"] = ordered
 
 
+def _merge_graphs(graphs: list[dict[str, Any]]) -> dict[str, Any]:
+    """Merge separately compiled section graphs of one file into one canonical graph.
+
+    Sections compile on their own, so no edge joins them. The first graph's
+    compiler stands for the merge; `sections` records each section's compiler.
+    """
+    paths = sorted({entry["path"] for graph in graphs for entry in graph["graph"]["source_files"]})
+    nodes: list[dict[str, Any]] = []
+    links: list[dict[str, Any]] = []
+    manifest: dict[str, dict[str, Any]] = {}
+    for index, graph in enumerate(graphs):
+        prefix = f"s{index}:"
+        by_id = {entry["file_id"]: entry for entry in graph["graph"]["source_files"]}
+        for entry in by_id.values():
+            manifest.setdefault(entry["path"], {**entry, "file_id": paths.index(entry["path"])})
+        for node in graph["nodes"]:
+            file_id = node.get("file_id")
+            nodes.append({**node, "id": prefix + node["id"], "file_id": paths.index(by_id[file_id]["path"]) if file_id in by_id else None})
+        for edge in graph["links"]:
+            moved = {**edge, "source": prefix + edge["source"], "target": prefix + edge["target"]}
+            if "callsite" in edge:
+                moved["callsite"] = prefix + edge["callsite"]
+            links.append(moved)
+    metas = [graph["graph"] for graph in graphs]
+    meta = dict(metas[0])
+    regimes = {item["compiler_semantic_regime"] for item in metas}
+    meta |= {
+        "scope": "project" if len(paths) > 1 else "file",
+        "node_types": sorted({node["label"] for node in nodes}),
+        "edge_types": sorted({edge["label"] for edge in links}),
+        "source_files": [manifest[item] for item in paths],
+        "source_mapping_coverage": dict(Counter(node.get("source_mapping_status", "missing") for node in nodes)),
+        "has_inline_assembly": any(item["has_inline_assembly"] for item in metas),
+        "unsupported_semantics": sorted({value for item in metas for value in item["unsupported_semantics"]}),
+        "compiler_semantic_regime": regimes.pop() if len(regimes) == 1 else "mixed",
+        "slither_errors": sorted({(entry["logger"], entry["message"]): entry for item in metas for entry in item["slither_errors"]}.values(), key=lambda entry: (entry["logger"], entry["message"])),
+        "incomplete_functions": sorted({name for item in metas for name in item["incomplete_functions"]}),
+    }
+    data = {"directed": True, "multigraph": True, "graph": meta, "nodes": nodes, "links": links}
+    _canonicalize_graph(data)
+    return data
+
+
 def _declared(contract: Any, name: str) -> list[Any]:
     return list(getattr(contract, f"{name}_declared", getattr(contract, name, [])))
 

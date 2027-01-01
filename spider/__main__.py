@@ -31,6 +31,7 @@ def main() -> None:
     parser.add_argument("--solc-remap", action="append", help="Solidity import remapping; repeat when a project omits vendored dependencies")
     parser.add_argument("--solc-version", help="Require this installed solc version instead of selecting from the source pragma")
     parser.add_argument("--first-section", action="store_true", help="Compile only the first pragma section of a source whose pragmas no installed solc satisfies together; record the rest as omitted_sections")
+    parser.add_argument("--all-sections", action="store_true", help="Compile each pragma section of such a file with its own solc and merge the section graphs; record failed sections")
     parser.add_argument("--max-solc-tries", type=int, metavar="N", help="Try at most N distinct solc versions (default: SPIDER_MAX_SOLC_TRIES or 8)")
     parser.add_argument("--auto-install-solc", action="store_true", help="Install the newest solc release satisfying the pragmas through solc-select when none is installed")
     parser.add_argument("--timeout", type=float, metavar="SECONDS", help="Stop extraction (and its solc) after SECONDS; default: no limit")
@@ -39,6 +40,10 @@ def main() -> None:
     args = parser.parse_args()
     if args.max_solc_tries is not None and args.max_solc_tries < 1:
         parser.error("--max-solc-tries must be positive")
+    if args.first_section and args.all_sections:
+        parser.error("--first-section and --all-sections are exclusive")
+    if args.all_sections and args.source.is_dir():
+        parser.error("--all-sections supports single-file inputs only")
     if args.timeout is not None and args.timeout <= 0:
         parser.error("--timeout must be positive")
 
@@ -51,6 +56,7 @@ def main() -> None:
             args.solc_remap,
             solc_version=args.solc_version,
             first_section=args.first_section,
+            all_sections=args.all_sections,
             max_solc_tries=args.max_solc_tries,
             auto_install_solc=args.auto_install_solc,
             auto_remap=args.auto_remap,

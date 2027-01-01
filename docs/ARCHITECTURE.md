@@ -49,6 +49,14 @@ and records each dropped section in `graph["omitted_sections"]`. The prefix is
 passed as Standard JSON content under the file's real absolute source-unit name,
 compiled from the filesystem root, so relative imports, byte offsets, and node
 paths match the original file and nothing is written next to the source.
+With `all_sections=True` (`--all-sections`, single files only) each section is
+compiled the same way, with every byte outside it replaced by a space (newlines
+kept), against the candidates of its own pragma. The section graphs that
+compile are merged by `_merge_graphs` and canonicalized once more, so node IDs
+stay contiguous; `sections` records each section's compiler or error class,
+and failed sections also enter `omitted_sections`. Strict-mode rejection of
+any section still fails the whole input, and extraction fails when no section
+compiles.
 
 solc rejects any source whose pragma it does not satisfy. When no installed
 release satisfies every pragma, `diagnose_pragmas` decides before compiling.

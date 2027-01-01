@@ -41,10 +41,10 @@ from slither.visitors.expression.constants_folding import NotConstant as _Slithe
 from slither.visitors.slithir import expression_to_slithir as _slither_expression
 
 from ._builder import build_graph as _build_graph
-from ._graph import DOT_REPRESENTATIONS, _canonical_path, to_dot
+from ._graph import DOT_REPRESENTATIONS, _canonical_path, _merge_graphs, to_dot
 from .errors import classify_compile_error
 from .remap import solc_remappings
-from .solc import SolcUnavailable, installed_solc_versions, pragma_conflict, solc_candidates, solidity_sources, split_sections
+from .solc import SolcUnavailable, decode_source, installed_solc_versions, pragma_conflict, section_candidates, section_sources, solc_candidates, solidity_sources, split_sections
 
 __all__ = ["DOT_REPRESENTATIONS", "ExtractError", "extract", "to_dot"]
 
@@ -640,7 +640,7 @@ def _project_compilation(
 ) -> Slither:
     sources = {
         source.relative_to(project).as_posix(): {
-            "content": contents[source] if source in contents else source.read_text(encoding="utf-8", errors="replace")
+            "content": contents[source] if source in contents else decode_source(source.read_bytes())
         }
         for source in source_files
     }
@@ -700,6 +700,34 @@ def _section_compilation(path: Path, segment: str, solc: Path, solc_args: str, s
     return Slither(CryticCompile(standard_json, solc=str(solc), solc_args=solc_args, solc_working_dir=path.anchor))
 
 
+def _merged_sections(path: Path, source: str, ladder: Any, fixed: list[tuple[str, Path]] | None, auto_install: bool) -> dict[str, Any]:
+    """Compile each pragma section of `path` on its own and merge the graphs that compile."""
+    file = _canonical_path(path)
+    graphs: list[dict[str, Any]] = []
+    sections: list[dict[str, Any]] = []
+    failures: list[str] = []
+    for line_start, line_end, pragma, text in section_sources(source):
+        entry: dict[str, Any] = {"file": file, "line_start": line_start, "line_end": line_end, "pragma": pragma}
+        try:
+            graph = ladder(fixed if fixed is not None else section_candidates(text, auto_install=auto_install), {path: text})
+        except (ExtractError, SolcUnavailable) as error:
+            attempts = getattr(error, "attempts", [])
+            if attempts and attempts[-1][2] == "incomplete":
+                raise  # strict mode rejects the whole input
+            error_class = attempts[-1][2] if attempts else classify_compile_error(str(error))
+            sections.append({**entry, "status": "error", "solc_version": None, "solc_args": None, "error_class": error_class})
+            failures.append(f"lines {line_start}-{line_end} (pragma {pragma}): {str(error).splitlines()[0] if str(error) else error_class}")
+            continue
+        graphs.append(graph)
+        sections.append({**entry, "status": "ok", "solc_version": graph["graph"]["solc_version"], "solc_args": graph["graph"]["solc_args"], "error_class": None})
+    if not graphs:
+        raise ExtractError("No pragma section of " + file + " compiled:\n  " + "\n  ".join(failures), [])
+    merged = _merge_graphs(graphs)
+    merged["graph"]["sections"] = sections
+    merged["graph"]["omitted_sections"] = [{key: entry[key] for key in ("file", "line_start", "line_end", "pragma")} for entry in sections if entry["status"] == "error"]
+    return merged
+
+
 def _max_tries() -> int:
     try:
         return max(1, int(os.environ.get("SPIDER_MAX_SOLC_TRIES", "8")))
@@ -720,6 +748,7 @@ def extract(
     solc_version: str | None = None,
     *,
     first_section: bool = False,
+    all_sections: bool = False,
     max_solc_tries: int | None = None,
     auto_install_solc: bool = False,
     auto_remap: bool = False,
@@ -730,7 +759,9 @@ def extract(
 
     A source whose pragmas no installed compiler satisfies together fails,
     unless `first_section` compiles only its first pragma section and records
-    the rest in `graph["omitted_sections"]`. `max_solc_tries` caps distinct
+    the rest in `graph["omitted_sections"]`, or `all_sections` compiles each
+    section of a single file with its own compiler and merges the section
+    graphs (see `graph["sections"]`). `max_solc_tries` caps distinct
     compiler versions (default: `SPIDER_MAX_SOLC_TRIES`, else 8). `auto_install_solc`
     installs, through solc-select, the newest release that satisfies the pragmas
     (or the requested `solc_version`) when none is installed. With `timeout`
@@ -743,91 +774,112 @@ def extract(
     """
     if max_solc_tries is not None and max_solc_tries < 1:
         raise ValueError("max_solc_tries must be positive")
+    if first_section and all_sections:
+        raise ValueError("first_section and all_sections are exclusive")
     max_tries = max_solc_tries or _max_tries()
     if timeout is not None:
         if timeout <= 0:
             raise ValueError("timeout must be positive")
         from .batch import extract_with_timeout
 
-        options = {"solc_version": solc_version, "first_section": first_section, "max_solc_tries": max_solc_tries, "auto_install_solc": auto_install_solc, "auto_remap": auto_remap, "strict": strict}
+        options = {"solc_version": solc_version, "first_section": first_section, "all_sections": all_sections, "max_solc_tries": max_solc_tries, "auto_install_solc": auto_install_solc, "auto_remap": auto_remap, "strict": strict}
         return extract_with_timeout(path, solc_remaps, options, timeout)
     path = Path(path).resolve()
     project_input = path.is_dir()
+    if all_sections and project_input:
+        raise ValueError("all_sections supports single-file inputs only")
     source_files = solidity_sources(path)
     try:
         # Before splitting sections: an auto-installed compiler changes the installed set.
         candidates = solc_candidates(path, solc_version, auto_install=auto_install_solc)
+        unavailable: SolcUnavailable | None = None
     except SolcUnavailable as error:
-        raise ExtractError(str(error), []) from error
+        if not all_sections or solc_version:
+            raise ExtractError(str(error), []) from error
+        # A section's own pragma may still be satisfiable; decide after splitting.
+        candidates, unavailable = [], error
     sources = {str(source): source.read_bytes() for source in source_files}
     truncated: dict[Path, str] = {}
     omitted: list[dict[str, Any]] = []
+    sectioned: str | None = None
     installed = installed_solc_versions()
     for source in source_files:
-        text = sources[str(source)].decode("utf-8", errors="replace")
+        text = decode_source(sources[str(source)])
         segment, dropped = split_sections(text, installed)
         if not dropped:
+            continue
+        if all_sections:
+            sectioned = text
             continue
         if not first_section:
             raise ExtractError(pragma_conflict(source, text, installed), [])
         truncated[source] = segment
         file = _canonical_path(source)
         omitted += [{"file": file, "line_start": start, "line_end": end, "pragma": pragma} for start, end, pragma in dropped]
-    compiled_text = {source: truncated[source] if source in truncated else sources[str(source)].decode("utf-8", errors="replace") for source in source_files}
+    compiled_text = {source: truncated[source] if source in truncated else decode_source(sources[str(source)]) for source in source_files}
     try:
         solc_remaps, remap_metadata = solc_remappings(path, project_input, compiled_text, solc_remaps, auto_remap)
     except ValueError as error:  # AmbiguousImportError or an unreadable foundry.toml
         raise ExtractError(f"{error}\n[spider] tried: ", []) from error
-    attempt_log: list[tuple[str, str, str]] = []
-    first_error: BaseException | None = None
     if path.drive:
         # solc 0.8.11 on Windows drops the drive prefix from absolute source-unit
         # names. Compile a drive-relative target from the drive root instead.
         target, options = path.relative_to(path.anchor).as_posix(), {"solc_working_dir": path.anchor}
     else:
         target, options = str(path), {}
-    for selected_solc, solc in candidates[:max_tries]:
-        for solc_args in _solc_attempts(selected_solc):
-            try:
-                with _slither_diagnostics() as (error_records, incomplete):
-                    if project_input:
-                        compiled = _project_compilation(path, source_files, solc, solc_args, solc_remaps, truncated)
-                    elif truncated:
-                        compiled = _section_compilation(path, truncated[path], solc, solc_args, solc_remaps)
-                    else:
-                        compiled = Slither(target, solc_remaps=solc_remaps, solc=str(solc), solc_args=solc_args, **options)
-                if not compiled.contracts:
-                    raise RuntimeError("No contracts were found")
-                graph = _build_graph(compiled, path, sources, source_files, selected_solc, solc_args, project_input)
-                slither_errors = _slither_error_metadata(error_records, compiled, path, None)
-            except (Exception, SystemExit) as error:
-                first_error = first_error or error
-                error_class = classify_compile_error(str(error))
-                attempt_log.append((selected_solc, solc_args, error_class))
-                if error_class == "missing_import" or error_class in _SOURCE_ERRORS:
-                    # Optimizer/IR flags only help code generation failures.
-                    break
-            else:
-                meta = graph["graph"]
-                meta["omitted_sections"] = omitted
-                meta["solc_remappings"] = remap_metadata
-                meta["slither_errors"] = slither_errors
-                meta["incomplete_functions"] = sorted(set(incomplete))
-                if strict and (slither_errors or incomplete):
-                    attempt_log.append((selected_solc, solc_args, "incomplete"))
-                    details = "; ".join([*meta["incomplete_functions"], *(f"{entry['logger']}: {entry['message']}" for entry in slither_errors)])
-                    raise ExtractError(
-                        f"{_INCOMPLETE_MARKER}: {len(slither_errors)} Slither error(s), "
-                        f"{len(meta['incomplete_functions'])} function(s) without SlithIR: {details}",
-                        attempt_log,
-                    )
-                return graph
-        if attempt_log and attempt_log[-1][2] == "missing_import":
-            break
-    # The first candidate is the most pragma-compatible compiler, so its
-    # diagnostic is the real cause; later attempts mostly report mismatches.
-    tried = "; ".join(f"{version}/{args}/{cls}" for version, args, cls in attempt_log)
-    message = f"{_error_text(first_error)}\n[spider] tried: {tried}"
-    if len(candidates) > max_tries and not (attempt_log and attempt_log[-1][2] == "missing_import"):
-        message += f"\n[spider] stopped after {max_tries} of {len(candidates)} candidate compilers; raise --max-solc-tries to try more"
-    raise ExtractError(message, attempt_log) from first_error
+
+    def ladder(candidates: list[tuple[str, Path]], truncated: dict[Path, str]) -> dict[str, Any]:
+        attempt_log: list[tuple[str, str, str]] = []
+        first_error: BaseException | None = None
+        for selected_solc, solc in candidates[:max_tries]:
+            for solc_args in _solc_attempts(selected_solc):
+                try:
+                    with _slither_diagnostics() as (error_records, incomplete):
+                        if project_input:
+                            compiled = _project_compilation(path, source_files, solc, solc_args, solc_remaps, truncated)
+                        elif truncated:
+                            compiled = _section_compilation(path, truncated[path], solc, solc_args, solc_remaps)
+                        else:
+                            compiled = Slither(target, solc_remaps=solc_remaps, solc=str(solc), solc_args=solc_args, **options)
+                    if not compiled.contracts:
+                        raise RuntimeError("No contracts were found")
+                    graph = _build_graph(compiled, path, sources, source_files, selected_solc, solc_args, project_input)
+                    slither_errors = _slither_error_metadata(error_records, compiled, path, None)
+                except (Exception, SystemExit) as error:
+                    first_error = first_error or error
+                    error_class = classify_compile_error(str(error))
+                    attempt_log.append((selected_solc, solc_args, error_class))
+                    if error_class == "missing_import" or error_class in _SOURCE_ERRORS:
+                        # Optimizer/IR flags only help code generation failures.
+                        break
+                else:
+                    meta = graph["graph"]
+                    meta["omitted_sections"] = list(omitted)
+                    meta["sections"] = []
+                    meta["solc_remappings"] = remap_metadata
+                    meta["slither_errors"] = slither_errors
+                    meta["incomplete_functions"] = sorted(set(incomplete))
+                    if strict and (slither_errors or incomplete):
+                        attempt_log.append((selected_solc, solc_args, "incomplete"))
+                        details = "; ".join([*meta["incomplete_functions"], *(f"{entry['logger']}: {entry['message']}" for entry in slither_errors)])
+                        raise ExtractError(
+                            f"{_INCOMPLETE_MARKER}: {len(slither_errors)} Slither error(s), "
+                            f"{len(meta['incomplete_functions'])} function(s) without SlithIR: {details}",
+                            attempt_log,
+                        )
+                    return graph
+            if attempt_log and attempt_log[-1][2] == "missing_import":
+                break
+        # The first candidate is the most pragma-compatible compiler, so its
+        # diagnostic is the real cause; later attempts mostly report mismatches.
+        tried = "; ".join(f"{version}/{args}/{cls}" for version, args, cls in attempt_log)
+        message = f"{_error_text(first_error)}\n[spider] tried: {tried}"
+        if len(candidates) > max_tries and not (attempt_log and attempt_log[-1][2] == "missing_import"):
+            message += f"\n[spider] stopped after {max_tries} of {len(candidates)} candidate compilers; raise --max-solc-tries to try more"
+        raise ExtractError(message, attempt_log) from first_error
+
+    if sectioned is None:
+        if unavailable is not None:
+            raise ExtractError(str(unavailable), []) from unavailable
+        return ladder(candidates, truncated)
+    return _merged_sections(path, sectioned, ladder, candidates if solc_version else None, auto_install_solc)
