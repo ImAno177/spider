@@ -6,7 +6,8 @@ import re
 
 _EXCERPT = re.compile(r"\s*\d*\s*\|")
 # A solc diagnostic header: `file:4:28: Error: ...`, `ParserError: ...`, `Warning: ...`.
-_HEADER = re.compile(r"(?:^|:\d+:\d+: )(\w*error|warning|info): ")
+# Slither prefixes the first diagnostic with `Invalid solc compilation `.
+_HEADER = re.compile(r"(?:^|:\d+:\d+: |invalid solc compilation )(\w*error|warning|info): ")
 # solc 0.4 reports parse errors as `Error: Expected token ...` or `... declaration expected.`;
 # type errors such as `convertible to expected type address` are not parse errors.
 _PARSER = re.compile(r"\b(?:parsererror|syntaxerror)\b|\berror: expected\b|\bexpected\.$")
@@ -46,11 +47,19 @@ def _classify(block: str) -> str:
         return "undeclared"
     if _PARSER.search(header):
         return "parser"
+    match = _HEADER.search(header)
+    if match is not None and match.group(1) in ("typeerror", "error") and "stack too deep" not in header:
+        # `TypeError`, or solc 0.4's untyped `Error:`. Code generation failures
+        # carry their own kinds (`CompilerError`), except solc >=0.8.20's
+        # untyped `Error: Stack too deep`, which the optimizer can fix.
+        return "type_error"
     return "other"
 
 
 def classify_compile_error(text: str | None) -> str:
     """Return the class of the first classifiable error (or strict-mode ``incomplete``), else other.
+
+    ``type_error`` applies only when no error picks another class.
 
     Warnings and source excerpts never pick a class: only error headers name
     parser and declaration failures, so `expected type address` is not a parser error.
@@ -65,4 +74,6 @@ def classify_compile_error(text: str | None) -> str:
         return "incomplete"
     if "timeoutexpired" in lowered:
         return "timeout"
-    return next((found for block in _diagnostics(lowered) if (found := _classify(block)) != "other"), "other")
+    found = [_classify(block) for block in _diagnostics(lowered)]
+    # Any other class outranks a type error, which solc may report alongside it.
+    return next((item for item in found if item not in ("other", "type_error")), "type_error" if "type_error" in found else "other")

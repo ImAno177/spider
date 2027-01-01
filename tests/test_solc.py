@@ -31,8 +31,9 @@ def test_version_ranges_sections_and_error_classes(tmp_path: Path, monkeypatch) 
     assert "lines 1-3" in pragma_conflict("A.sol", source, [(0, 4, 25), (0, 5, 17)])
     cases = {"A.sol:5:5: ParserError: Expected identifier, got 'LParen'\n    constructor() public {": "constructor_lparen", "No installed solc satisfies '^0.6.0'": "pragma_mismatch"}
     cases |= {'Source "./A.sol" not found: File not found': "missing_import", "ParserError: Expected ';'": "parser", "DeclarationError: Undeclared identifier.": "undeclared"}
-    cases |= {"a:1:1: Warning: x\na:4:2: Error: Type literal_string is not implicitly convertible to expected type address.": "other", "a:1:1: Warning: x\nb\na:9:9: DeclarationError: Undeclared identifier.": "undeclared"}
-    cases |= {"TimeoutExpired": "timeout", 'Error: Data location must be "memory".\n  9 |     uint timeout; // expected\n    |     ^^^^': "other"}
+    cases |= {"a:1:1: Warning: x\na:4:2: Error: Type literal_string is not implicitly convertible to expected type address.": "type_error", "a:1:1: Warning: x\nb\na:9:9: DeclarationError: Undeclared identifier.": "undeclared"}
+    cases |= {"TimeoutExpired": "timeout", 'Error: Data location must be "memory".\n  9 |     uint timeout; // expected\n    |     ^^^^': "type_error", "CompilerError: Stack too deep.": "other", "Error: Stack too deep. Try compiling with `--via-ir`": "other"}
+    cases |= {"Invalid solc compilation Warning: declaration expected.\nError: Only one fallback function is allowed.": "type_error"}
     assert {text: classify_compile_error(text) for text in cases} == cases
     # Directory input runs the selected solc-select binary, not `solc` from PATH.
     which = shutil.which

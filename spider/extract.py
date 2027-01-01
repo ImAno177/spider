@@ -49,7 +49,7 @@ from .solc import SolcUnavailable, decode_source, installed_solc_versions, pragm
 __all__ = ["DOT_REPRESENTATIONS", "ExtractError", "extract", "to_dot"]
 
 _INCOMPLETE_MARKER = "[spider] strict: Slither analysis is incomplete"
-_SOURCE_ERRORS = frozenset({"constructor_lparen", "pragma_mismatch", "parser", "undeclared"})
+_SOURCE_ERRORS = frozenset({"constructor_lparen", "pragma_mismatch", "parser", "type_error", "undeclared"})
 
 
 class ExtractError(RuntimeError):

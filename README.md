@@ -227,8 +227,8 @@ also re-extracts files whose previous record was an error.
 
 Failed inputs remain explicit manifest records with an
 `error_class` (`parser`, `undeclared`, `pragma_mismatch`, `impossible_pragma`,
-`missing_import`, `constructor_lparen`, `timeout`, `crash`, `incomplete`, or
-`other`), and `summary.json` counts them. An `ok` record also carries
+`missing_import`, `constructor_lparen`, `type_error`, `timeout`, `crash`,
+`incomplete`, or `other`), and `summary.json` counts them. An `ok` record also carries
 `slither_errors` and `incomplete_functions` counts when Slither logged errors
 or skipped a function's SlithIR; `--strict` records those inputs as
 `incomplete` errors instead.

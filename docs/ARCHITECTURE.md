@@ -78,8 +78,10 @@ Only error diagnostics pick a failure class, the first classifiable error
 first; warnings and source excerpts are ignored, and `parser` requires a
 `ParserError`, `SyntaxError`, or a solc 0.4 parse message (`Error: Expected ...`
 or `... expected.`).
+A `TypeError`, or solc 0.4's untyped `Error:`, is `type_error` when no error
+picks another class.
 Optimizer flags only fix code generation failures, so a parser, declaration,
-constructor, or pragma error moves straight to the next compiler, and a
+type, constructor, or pragma error moves straight to the next compiler, and a
 `missing_import` stops the ladder. Distinct versions are capped by
 `max_solc_tries` (`--max-solc-tries`), else `SPIDER_MAX_SOLC_TRIES`, else 8.
 Total failure raises `ExtractError` with the most compatible compiler's
