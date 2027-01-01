@@ -12,7 +12,7 @@ from solc_select.solc_select import artifact_path, get_available_versions, insta
 
 Version = tuple[int, int, int]
 
-PRAGMA_RE = re.compile(r"\bpragma\s+solidity\s*([^;]+);", re.I)
+PRAGMA_RE = re.compile(r"\bpragma\s+solidity\b([^;]*);", re.I)
 TOKEN_RE = re.compile(r"(\^|>=|<=|>|<|=)?\s*(\d+)\s*\.\s*(\d+)(?:\s*\.\s*(\d+))?")
 CONSTRUCTOR_RE = re.compile(r"\bconstructor\s*\(")
 DECLARATION_RE = re.compile(r"\b(?:contract|library|interface)\s+[A-Za-z_$]")
@@ -30,13 +30,23 @@ def blank_non_code(source: str) -> str:
     return _NON_CODE_RE.sub(lambda match: _NOT_NEWLINE_RE.sub(" ", match.group()), source)
 
 
+def _unquote(expression: str) -> str:
+    # solc accepts `pragma solidity "0.5.1";`: keep string contents, blank comments.
+    return _NON_CODE_RE.sub(lambda match: match.group()[1:-1] if match.group()[0] in "\"'" else " ", expression).strip()
+
+
+def pragma_matches(source: str) -> list[tuple[int, str]]:
+    """Return `(offset, expression)` for each `pragma solidity` outside comments and strings."""
+    return [(match.start(), _unquote(source[match.start(1) : match.end(1)])) for match in PRAGMA_RE.finditer(blank_non_code(source))]
+
+
 def _read(path: str | Path) -> str:
     return Path(path).read_text(encoding="utf-8", errors="replace")
 
 
 def pragma_expressions(path: str | Path) -> list[str]:
     """Return every `pragma solidity` expression in source order, ignoring comments and strings."""
-    return [match.group(1).strip() for match in PRAGMA_RE.finditer(blank_non_code(_read(path)))]
+    return [expression for _, expression in pragma_matches(_read(path))]
 
 
 def pragma_from(path: str | Path) -> str:
@@ -55,15 +65,14 @@ def split_sections(source: str, versions: list[Version]) -> tuple[str, list[tupl
     corpora instead concatenate files whose pragmas no single release satisfies;
     then only the first unit can compile, provided it declares something.
     """
-    code = blank_non_code(source)
-    matches = list(PRAGMA_RE.finditer(code))
-    if len(matches) <= 1 or not DECLARATION_RE.search(code, 0, matches[1].start()):
+    matches = pragma_matches(source)
+    if len(matches) <= 1 or not DECLARATION_RE.search(blank_non_code(source), 0, matches[1][0]):
         return source, []
-    if compatible_versions([match.group(1).strip() for match in matches], versions):
+    if compatible_versions([expression for _, expression in matches], versions):
         return source, []
-    bounds = [match.start() for match in matches[1:]] + [len(source)]
-    omitted = [(_line(source, start), _line(source, end - 1), match.group(1).strip()) for match, start, end in zip(matches[1:], bounds, bounds[1:])]
-    return source[: matches[1].start()], omitted
+    bounds = [offset for offset, _ in matches[1:]] + [len(source)]
+    omitted = [(_line(source, start), _line(source, end - 1), expression) for (_, expression), start, end in zip(matches[1:], bounds, bounds[1:])]
+    return source[: matches[1][0]], omitted
 
 
 def compile_segment(source: str, versions: list[Version]) -> str:
@@ -77,17 +86,16 @@ _KNOWN_RELEASES: list[Version] = [(0, minor, patch) for minor in range(10) for p
 
 def pragma_conflict(path: str | Path, source: str, versions: list[Version]) -> str:
     """Describe why the pragmas of a multi-unit source admit no installed compiler."""
-    code = blank_non_code(source)
-    matches = list(PRAGMA_RE.finditer(code))
-    expressions = [match.group(1).strip() for match in matches]
+    matches = pragma_matches(source)
+    expressions = [expression for _, expression in matches]
     if any(not compatible_versions([expression], _KNOWN_RELEASES) for expression in expressions):
         reason = "unrecognized pragma"
     elif compatible_versions(expressions, _KNOWN_RELEASES):
         reason = "a release satisfying all of them is not installed"
     else:
         reason = "the pragmas conflict"
-    listed = "".join(f"\n  line {_line(source, match.start())}: pragma solidity {expression};" for match, expression in zip(matches, expressions))
-    end = _line(source, matches[1].start() - 1)
+    listed = "".join(f"\n  line {_line(source, offset)}: pragma solidity {expression};" for offset, expression in matches)
+    end = _line(source, matches[1][0] - 1)
     return f"No installed solc satisfies every pragma in {path} ({reason}):{listed}\n[spider] pass --first-section to compile only lines 1-{end} and record the rest as omitted"
 
 
@@ -144,11 +152,21 @@ def _fmt(version: Version) -> str:
     return ".".join(map(str, version))
 
 
+def _heads(ordered: list[Version]) -> list[Version]:
+    """Return the first version of each minor family in `ordered`."""
+    return [version for index, version in enumerate(ordered) if index == 0 or ordered[index - 1][:2] != version[:2]]
+
+
 def compatible_versions(expressions: list[str], versions: list[Version]) -> list[str]:
-    """Return versions that satisfy every non-empty pragma expression, in try order."""
+    """Return versions that satisfy every non-empty pragma expression, in try order.
+
+    The newest patch of each allowed minor family comes first, then the oldest
+    (often the release a caret pragma names), then the rest, so a capped ladder
+    spans the whole range instead of only adjacent newer patches.
+    """
     constraints = [expression for expression in expressions if expression]
-    matches = [version for version in versions if all(_satisfies(version, expression) for expression in constraints)]
-    return [_fmt(version) for version in sorted(matches, key=_version_key)]
+    matches = sorted((version for version in versions if all(_satisfies(version, expression) for expression in constraints)), key=_version_key)
+    return list(dict.fromkeys(_fmt(version) for version in _heads(matches) + _heads(matches[::-1])[::-1] + matches))
 
 
 def expand_candidates(expressions: list[str], versions: list[Version], uses_constructor: bool) -> list[str]:
@@ -162,8 +180,7 @@ def expand_candidates(expressions: list[str], versions: list[Version], uses_cons
         # 0.5 breaking changes far more often than not), then the remaining
         # releases, so a capped ladder still covers each family once.
         ordered = sorted(versions, key=_version_key)
-        heads = [version for index, version in enumerate(ordered) if index == 0 or ordered[index - 1][:2] != version[:2]]
-        return list(dict.fromkeys([_fmt(version) for version in heads + ordered] + fallback))
+        return list(dict.fromkeys([_fmt(version) for version in _heads(ordered) + ordered] + fallback))
 
     intersection = compatible_versions(expressions, versions)
     if intersection:
@@ -171,7 +188,7 @@ def expand_candidates(expressions: list[str], versions: list[Version], uses_cons
         # compatible releases can succeed. Constructor syntax needs >=0.4.22.
         if not uses_constructor:
             return intersection
-        return sorted(intersection, key=lambda item: tuple(map(int, item.split("."))) < CONSTRUCTOR_MIN)
+        return list(dict.fromkeys(compatible_versions(expressions, [version for version in versions if version >= CONSTRUCTOR_MIN]) + intersection))
     # No installed release satisfies every pragma (conflicting or unavailable):
     # try each pragma's own releases, then its minor family, then the fallbacks.
     order: list[str] = []
@@ -289,9 +306,9 @@ def install_solc(version: str) -> bool:
 
 
 def _pragmas(source_files: list[Path], installed: list[Version]) -> tuple[list[str], bool]:
-    texts = [blank_non_code(compile_segment(_read(source), installed)) for source in source_files]
-    expressions = [match.group(1).strip() for text in texts for match in PRAGMA_RE.finditer(text)]
-    return expressions, any(CONSTRUCTOR_RE.search(text) for text in texts)
+    segments = [compile_segment(_read(source), installed) for source in source_files]
+    expressions = [expression for segment in segments for _, expression in pragma_matches(segment)]
+    return expressions, any(CONSTRUCTOR_RE.search(blank_non_code(segment)) for segment in segments)
 
 
 def solc_candidates(path: str | Path, version: str | None = None, *, auto_install: bool = False) -> list[tuple[str, Path]]:

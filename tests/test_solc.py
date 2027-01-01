@@ -18,11 +18,12 @@ def test_version_ranges_sections_and_error_classes(tmp_path: Path, monkeypatch) 
     assert compatible_versions(["=0.8.10 >=0.8.0 <0.9.0"], versions) == ["0.8.10"]
     assert compatible_versions(["^0.6.0 || ^0.8.0"], versions) == ["0.6.12", "0.8.20", "0.8.10"]
     # Constructor syntax needs >=0.4.22; pragma-less sources try the newest patch of each minor first.
-    assert expand_candidates(["^0.4.18"], [(0, 4, 18), (0, 4, 26)], True)[0] == "0.4.26"
+    assert expand_candidates(["^0.4.18"], [(0, 4, 18), (0, 4, 20), (0, 4, 22), (0, 4, 26)], True) == ["0.4.26", "0.4.22", "0.4.18", "0.4.20"]
+    assert compatible_versions([">0.5.0 <0.8.0"], [(0, 5, 1), (0, 5, 2), (0, 5, 17), (0, 6, 12), (0, 7, 0), (0, 7, 6)]) == ["0.5.17", "0.6.12", "0.7.6", "0.5.1", "0.7.0", "0.5.2"]
     assert expand_candidates([], [(0, 4, 24), (0, 4, 26), (0, 5, 17), (0, 8, 11), (0, 8, 20)], False)[:4] == ["0.4.26", "0.5.17", "0.8.20", "0.4.24"]
     (tmp_path / "node_modules").mkdir()
     (tmp_path / "node_modules" / "Ignored.sol").write_text("contract I {}", encoding="utf-8")
-    (tmp_path / "A.sol").write_text("// pragma solidity 0.8.7;\npragma solidity ^0.5.17;\n/* pragma solidity 0.7.4; */\ncontract A {}\n", encoding="utf-8")
+    (tmp_path / "A.sol").write_text("// pragma solidity 0.8.7;\npragma solidity '^0.5.17';\n/* pragma solidity 0.7.4; */\ncontract A { string s = 'pragma solidity 0.6.0;'; }\n", encoding="utf-8")
     assert solidity_sources(tmp_path) == [(tmp_path / "A.sol").resolve()] and pragma_expressions(tmp_path / "A.sol") == ["^0.5.17"]
     source = "pragma solidity 0.4.25;\ncontract A {}\n\npragma solidity ^0.5.0;\ncontract B {}\npragma solidity ^0.5.0;\ncontract C {}\n"
     assert split_sections(source, [(0, 4, 25), (0, 5, 17)])[1] == [(4, 5, "^0.5.0"), (6, 7, "^0.5.0")]
@@ -30,6 +31,7 @@ def test_version_ranges_sections_and_error_classes(tmp_path: Path, monkeypatch) 
     assert "lines 1-3" in pragma_conflict("A.sol", source, [(0, 4, 25), (0, 5, 17)])
     cases = {"A.sol:5:5: ParserError: Expected identifier, got 'LParen'\n    constructor() public {": "constructor_lparen", "No installed solc satisfies '^0.6.0'": "pragma_mismatch"}
     cases |= {'Source "./A.sol" not found: File not found': "missing_import", "ParserError: Expected ';'": "parser", "DeclarationError: Undeclared identifier.": "undeclared"}
+    cases |= {"a:1:1: Warning: x\na:4:2: Error: Type literal_string is not implicitly convertible to expected type address.": "other", "a:1:1: Warning: x\nb\na:9:9: DeclarationError: Undeclared identifier.": "undeclared"}
     cases |= {"TimeoutExpired": "timeout", 'Error: Data location must be "memory".\n  9 |     uint timeout; // expected\n    |     ^^^^': "other"}
     assert {text: classify_compile_error(text) for text in cases} == cases
     # Directory input runs the selected solc-select binary, not `solc` from PATH.

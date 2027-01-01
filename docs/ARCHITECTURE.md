@@ -29,10 +29,13 @@ Solidity source file or project directory
 ## Compiler selection
 
 Spider reads every `pragma solidity` in the compiled sources (comments and
-string literals are blanked first) and orders installed `solc-select` releases
-that satisfy all of them. For pre-1.0 Solidity it tries the earliest compatible
-minor family first and the newest patch in that family; a source that uses
-`constructor(` tries 0.4.22+ first. A source without any pragma tries the
+string literals are blanked first, though a quoted pragma such as
+`pragma solidity "0.5.1";` keeps its version) and orders installed
+`solc-select` releases that satisfy all of them. For pre-1.0 Solidity it tries
+the newest patch of each compatible minor family, earliest family first, then
+the oldest compatible patch of each family (often the release a caret pragma
+names), then the remaining releases, so a capped ladder spans the whole range.
+A source that uses `constructor(` applies the same order to 0.4.22+ first. A source without any pragma tries the
 newest patch of every minor family, oldest family first, before the remaining
 releases, so the capped ladder covers each family once.
 
@@ -63,6 +66,10 @@ pragmas that conflict with each other and for syntax the scanner does not
 parse, where solc is the only authority. `spider-batch --preflight` applies
 the same classification to each corpus file without compiling. Each compiler is tried
 plain, then with `--optimize`, then with `--via-ir --optimize` from 0.8.13.
+Only error diagnostics pick a failure class, the first classifiable error
+first; warnings and source excerpts are ignored, and `parser` requires a
+`ParserError`, `SyntaxError`, or a solc 0.4 parse message (`Error: Expected ...`
+or `... expected.`).
 Optimizer flags only fix code generation failures, so a parser, declaration,
 constructor, or pragma error moves straight to the next compiler, and a
 `missing_import` stops the ladder. Distinct versions are capped by
